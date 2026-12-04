@@ -60,7 +60,7 @@ export async function loadReferenceData(api, groupFilter) {
     const now = new Date().toISOString();
     const [devices, allGroups, rules, drivers] = await Promise.all([
         // No propertySelector on Device: `deviceType` is the JSON type discriminator and is NOT
-        // returned when a field list is supplied (observed on ilbinc — every device came back
+        // returned when a field list is supplied (observed on a live database — every device came back
         // typeless and was excluded as "None"). Full Device records are ~2 KB each; fine.
         call(api, "Get", { typeName: "Device", search: { fromDate: now, ...(groups ? { groups } : {}) }, resultsLimit: RESULTS_LIMIT }),
         getWithSelector(api, "Group", {}, ["id", "name", "children", "color"]),

@@ -32,10 +32,13 @@ const log = (...a) => console.log("•", ...a);
 const browser = await chromium.launch();
 const errors = [];
 
-async function newPage(query = "") {
+async function newPage(query = "", seed = null, expectErrors = false) {
     const page = await browser.newPage({ viewport: { width: 1500, height: 1000 }, acceptDownloads: true });
-    page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
-    page.on("pageerror", e => errors.push(String(e)));
+    if (!expectErrors) {
+        page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+        page.on("pageerror", e => errors.push(String(e)));
+    }
+    if (seed) await page.addInitScript(s => { window.__seedAddInData = s; }, seed);
     await page.goto(`http://127.0.0.1:${port}/tests/harness.html${query}`);
     await page.waitForFunction(() => window.__initialized);
     return page;
@@ -503,6 +506,84 @@ await page.reload();
 await page.waitForFunction(() => window.__initialized);
 await page.waitForSelector(".fi-sub:has-text('hidden locally')", { timeout: 60000 });
 log("hidden list persisted via AddInData across reload");
+await page.close();
+
+/* ===================== run 3: users whose data access is limited to one group ===================== */
+// The server gives such a user only their group and the groups under it — no company group, no
+// "Locations" above their division. The shared settings (saved by an administrator) still point there.
+const sharedSettings = [{ id: "seed1", addInId: "an_qIKWbzyE09jcDpY-MtXw", details: { type: "config", config: {
+    version: 2, displayGroupId: "gLoc", period: "week", periods: 8, unit: "miles",
+    rules: [{ id: "RuleSeatbeltId", name: "Driver Seat Belt +25 MPH", weight: 30, maxRate: 25 }, { id: "RuleCellPhone", name: "Cell phone use", weight: 40, maxRate: 5 }, { id: "RuleDistracted", name: "Distracted Driving 35+", weight: 30, maxRate: 8 }],
+    customGroups: [{ id: "cg1", name: "SoCal + Oregon", include: ["gLocSoCal", "gLocOregon"], exclude: [] }, { id: "cg2", name: "North only", include: ["gNorth"], exclude: [] },
+        { id: "cg3", name: "SoCal minus NorCal", include: ["gLocSoCal"], exclude: ["gLocNorCal"] }],
+    profiles: [{ id: "p1", groupId: "gLocNorCal", rules: [{ id: "RuleSeatbeltId", weight: 10 }, { id: "RuleCellPhone", weight: 60 }, { id: "RuleDistracted", weight: 30 }] }]
+} } }];
+const opt = (pg, sel) => pg.$$eval(sel + " option", o => o.map(x => x.textContent));
+
+// 3a) a single division with no sub-groups (the case that used to end in a blank page)
+page = await newPage("?scope=gLocSoCal&filter=root", sharedSettings);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+const k3 = await page.$eval(".fi-kpi-title", e => e.textContent);
+if (!/^Southern California Division score/.test(k3)) throw new Error("a one-division user should start from their division: " + k3);
+if (await page.$("button:has-text('Settings')")) throw new Error("a restricted user must not get the Settings button");
+const tab3 = await page.$eval(".fi-tab--on", e => e.textContent);
+if (!/^Vehicles \(15\)/.test(tab3)) throw new Error("a division without sub-groups should open on its vehicles: " + tab3);
+if (/All groups/.test(await page.$eval(".fi-crumbs", e => e.textContent))) throw new Error("the stand-in top group must not show in the path");
+if ((await page.$eval(".fi-reportby select", e => e.selectedOptions[0].textContent)) !== "Southern California Division") throw new Error("Report by should show the user's division");
+const loc3 = await opt(page, ".fi-locpick");
+if (loc3.includes("Unassigned vehicles")) throw new Error("no 'Unassigned vehicles' entry for a division without sub-groups");
+if (!loc3.includes("SoCal minus NorCal") || loc3.includes("SoCal + Oregon") || loc3.includes("North only") || loc3.some(t => /New combined group/.test(t))) throw new Error("combined groups: only the ones seen in full, and no way to create one: " + loc3.join(" | "));
+await page.click(".fi-perf tbody tr >> nth=0");
+await page.waitForSelector(".fi-drawer");
+await page.keyboard.press("Escape");
+await page.click(".fi-tab:has-text('Drivers')");
+await page.waitForSelector(".fi-perf tbody tr");
+log("one-division user:", k3.slice(0, 44), "|", tab3, "| location list:", loc3.join(", "));
+if (await page.evaluate(() => window.__mock.settingsWrites) !== 0) throw new Error("a restricted user must not write shared settings");
+await page.screenshot({ path: join(here, "shots/10-restricted-user.png"), fullPage: false });
+await page.close();
+
+// 3b) a division with sub-groups, group filter set to that division
+page = await newPage("?scope=gNorth", sharedSettings);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+const k3b = await page.$eval(".fi-kpi-title", e => e.textContent);
+const rows3b = await page.$$eval(".fi-perf tbody tr", r => r.map(x => x.children[0].textContent));
+if (!/^North Division score/.test(k3b) || rows3b.filter(t => /^North - /.test(t)).length !== 2 || rows3b.some(t => /SoCal/.test(t))) throw new Error("should compare the division's own sub-groups: " + k3b + " / " + rows3b.join(" | "));
+if (!/^Groups \(/.test(await page.$eval(".fi-tab--on", e => e.textContent))) throw new Error("a division with sub-groups should open on Groups");
+const score3b = parseInt(await page.$eval(".fi-kpi-value", e => e.textContent), 10);
+if (!(score3b >= 0 && score3b <= 100)) throw new Error("the division should have a score");
+// changing Report by is a personal view choice for this user — nothing is saved
+await page.selectOption(".fi-reportby select", "");
+await page.waitForSelector(".fi-toast:has-text('for your view only')");
+await page.waitForSelector(".fi-dash");
+if (await page.evaluate(() => window.__mock.settingsWrites) !== 0) throw new Error("Report by must not be saved for a restricted user");
+log("division with sub-groups:", k3b.slice(0, 30), "|", rows3b.join(", "), "| score", score3b, "| settings writes: 0");
+await page.close();
+
+// 3c) the whole Locations family is visible → the shared Report-by group is used as usual
+page = await newPage("?scope=gLoc&filter=root", sharedSettings);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+const rows3c = await page.$$eval(".fi-perf tbody tr", r => r.map(x => x.children[0].textContent));
+if (!/^Locations score/.test(await page.$eval(".fi-kpi-title", e => e.textContent)) || !rows3c.some(t => /Northern California division/.test(t))) throw new Error("Locations should be the starting point: " + rows3c.join(" | "));
+// the division with its own weights still gets them
+await page.click(".fi-perf tbody tr:has-text('Northern California division') .fi-minibtn:has-text('Vehicles')");
+await page.waitForSelector(".fi-weightsnote:has-text('Weights: Northern California division')");
+log("Locations visible to the user:", rows3c.length, "rows; division weights applied");
+await page.close();
+
+// 3d) restricted user on a database nobody has set up yet → a plain message, no Settings form
+page = await newPage("?scope=gLocSoCal");
+await page.waitForSelector("text=has not been set up for this database yet", { timeout: 30000 });
+if (await page.$(".fi-settings")) throw new Error("a restricted user must not be shown the Settings form");
+log("not set up yet → message for the restricted user");
+await page.close();
+
+/* ===================== run 4: a drawing error shows a message, not a blank page ===================== */
+page = await newPage("?poison=1", sharedSettings, true);
+await page.waitForSelector(".fi-crash", { timeout: 30000 });
+const crash = await page.$eval(".fi-crash", e => e.textContent);
+if (!/could not display this page/.test(crash)) throw new Error("the error message should explain what happened");
+log("drawing error →", crash.slice(0, 48) + "…");
 await page.close();
 
 await browser.close();

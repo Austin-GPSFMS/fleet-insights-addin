@@ -62,7 +62,7 @@ session. No proxy, no server, no data leaves Geotab. Settings are stored in the 
   (Settings → "Vehicles outside that group": Automatic / Always include / Always leave out).
 - **Combined groups** (Settings → Combined groups, or "+ New combined group…" in the location
   picker) — a named set of groups reported as one: include several groups ("Civil + Fleet"), or
-  include a parent and exclude a child ("Southern California without ILB Electric"). A vehicle or
+  include a parent and exclude a child ("Southern California without one of its groups"). A vehicle or
   driver counts when it is in any included group and in none of the excluded ones. Combined groups
   appear in the location picker, as tagged rows in the Groups table, and get their own export sheet.
 - **Date range** — next to "Show last full week": quick picks (last 7 / 14 / 30 days, this month,
@@ -80,8 +80,8 @@ session. No proxy, no server, no data leaves Geotab. Settings are stored in the 
   nothing to pick. Rules fall into three levels — the ones GoAnalytics shows in its Score Breakdown —
   and an event counts 2× (phone use, distraction, speeding 15+ over), 1.5× (lens obstruction, speeding
   10+ over) or 1× (seat belt, harsh driving); each rule's weight is its share of 100%, whole numbers,
-  rules of one level equal (ILB's 9 rules → 16 / 12 / 7). The ratio is an **estimate** fitted to a
-  GoAnalytics scorecard (ILB SoCal, 103 drivers, 7 days): High ≈ 1.8 × Mild (80% range 1.5–2.3), Medium
+  rules of one level equal (9 rules as 3 / 2 / 4 → 16 / 12 / 7). The ratio is an **estimate** fitted to a
+  GoAnalytics scorecard (one division, 103 drivers, 7 days): High ≈ 1.8 × Mild (80% range 1.5–2.3), Medium
   not distinguishable from Mild. The scorecard has no distance column, so it cannot be solved exactly.
   Weights stay editable; sensitivity ("zero at") is not touched. Works for a group's own weights too.
   In the Standard method weights alone only partly reproduce GoAnalytics' ranking (per-rule ceiling and
@@ -101,6 +101,18 @@ session. No proxy, no server, no data leaves Geotab. Settings are stored in the 
   full tree is behind "Other groups…". A combined group can have its own weights. When a vehicle is in
   two groups that both have weights, the more specific one wins (sub-group over division; a combined
   group over the division it is built from).
+- **Users with limited data access** — a user whose MyGeotab access is one division (or a few
+  groups) does not receive the company group or the groups above their own from the server. The
+  report then starts from what they can see: their one division (its sub-groups on the Groups tab, or
+  straight to its vehicles when it has none), or a comparison of their groups when they have several.
+  The shared Report-by group is used whenever they can see it. These users get the dashboard, the
+  drawer, Dismiss and the exports, but **not Settings**: scoring is shared by the whole database, so
+  only someone who can see the whole company changes it. Changing "Report by" works for them as a
+  personal view and is not saved. Combined groups are offered only when they can see every group in
+  them. Not handled yet: a weight set, combined group or excluded group defined on a group *above* the
+  user's own is invisible to them, so their scores can differ from what a full-access user sees.
+- **No blank page** — if drawing the page ever fails, a short message with the error text is shown
+  instead of an empty screen.
 - **Assets to score** (Settings) — device types present in the database with counts; untracked
   assets (`None`), GO Anywhere battery trackers (`GoAnywhere`, `GoAnywhereLite`, `Gemini`),
   third-party and GoDrive-only devices are excluded by default. Whole groups (with sub-groups) can be

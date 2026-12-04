@@ -88,38 +88,55 @@ window.geotab = {};
     for (const d of devices.filter(x => x.deviceType === "GoAnywhere")) {
         for (let t = now - SPAN; t < now; t += DAY) trips.push({ id: "t" + (++tid), start: new Date(t + 3600000).toISOString(), stop: new Date(t + 7200000).toISOString(), distance: 20, device: { id: d.id } });
     }
-    let addInData = [];
+    // Settings an administrator saved earlier (tests pass them in before the page loads).
+    let addInData = Array.isArray(window.__seedAddInData) ? window.__seedAddInData.map(r => ({ ...r })) : [];
+    // ?scope=<groupId>: act as a user whose data access is limited to that group. The server then
+    // returns only that group and the groups under it — not the company group, not the groups above.
+    const SCOPE = (/[?&]scope=([^&]+)/.exec(location.search) || [])[1] || null;
+    const FILTER_ROOT = /[?&]filter=root/.test(location.search);
+    const visible = (() => {
+        if (!SCOPE) return null;
+        const byId = new Map(groups.map(g => [g.id, g])), out = new Set(), stack = [SCOPE];
+        while (stack.length) { const id = stack.pop(); if (out.has(id)) continue; out.add(id); for (const c of (byId.get(id) || { children: [] }).children) stack.push(c.id); }
+        return out;
+    })();
+    const canSee = rec => !visible || (Array.isArray(rec.groups) && rec.groups.some(g => visible.has(g.id)));
+    // ?poison=1: one malformed record from the server, to prove a drawing error does not blank the page.
+    if (/[?&]poison=1/.test(location.search)) devices.push({ id: "bad1", name: "Malformed", serialNumber: "G9999999", groups: 5, deviceType: "GO9" });
+    const visibleDeviceIds = visible ? new Set(devices.filter(canSee).map(d => d.id)) : null;
     const NO_DISMISS = /nodismiss=1/.test(location.search);
     const states = NO_DISMISS
         ? [{ id: "ExceptionEventStateValidId", name: "Valid" }, { id: "ExceptionEventStateInvalidId", name: "Invalid" }]
         : [{ id: "ExceptionEventStateValidId", name: "Valid" }, { id: "ExceptionEventStateInvalidId", name: "Invalid" }, { id: "ExceptionEventStateDismissedId", name: "Dismissed" }];
-    window.__mock = { exceptions, trips, calls: [], sets: [] };
+    window.__mock = { exceptions, trips, calls: [], sets: [], settingsWrites: 0 };
 
     function handleGet(p) {
         window.__mock.calls.push(p);
         const s = p.search || {};
         switch (p.typeName) {
             case "Device": {
-                let out = devices;
+                let out = devices.filter(canSee);
                 if (s.groups && s.groups.length && !s.groups.some(g => g.id === "GroupCompanyId")) {
-                    const ids = new Set(s.groups.map(g => g.id));
-                    out = devices.filter(d => d.groups.some(g => ids.has(g.id)));
+                    // like the real server, a group search also matches the groups under it
+                    const byId = new Map(groups.map(g => [g.id, g])), ids = new Set(), stack = s.groups.map(g => g.id);
+                    while (stack.length) { const id = stack.pop(); if (ids.has(id)) continue; ids.add(id); for (const c of (byId.get(id) || { children: [] }).children) stack.push(c.id); }
+                    out = out.filter(d => Array.isArray(d.groups) && d.groups.some(g => ids.has(g.id)));
                 }
                 return out;
             }
-            case "Group": return groups;
+            case "Group": return visible ? groups.filter(g => visible.has(g.id)) : groups;
             case "Rule": return rules;
-            case "User": return drivers;
+            case "User": return drivers.filter(canSee);
             case "AddInData": return addInData.filter(r => r.addInId === s.addInId);
             case "ExceptionEventState": return states;
             case "ExceptionEvent": {
                 const from = Date.parse(s.fromDate), to = Date.parse(s.toDate);
-                const out = exceptions.filter(e => e.rule.id === s.ruleSearch.id && Date.parse(e.activeFrom) >= from && Date.parse(e.activeFrom) <= to && !(e.state && e.state.id === "ExceptionEventStateDismissedId"));
+                const out = exceptions.filter(e => e.rule.id === s.ruleSearch.id && Date.parse(e.activeFrom) >= from && Date.parse(e.activeFrom) <= to && !(e.state && e.state.id === "ExceptionEventStateDismissedId") && (!visibleDeviceIds || visibleDeviceIds.has(e.device.id)));
                 return out.slice(0, p.resultsLimit || 50000);
             }
             case "Trip": {
                 const from = Date.parse(s.fromDate), to = Date.parse(s.toDate);
-                const out = trips.filter(t => Date.parse(t.start) >= from && Date.parse(t.start) <= to);
+                const out = trips.filter(t => Date.parse(t.start) >= from && Date.parse(t.start) <= to && (!visibleDeviceIds || visibleDeviceIds.has(t.device.id)));
                 return out.slice(0, p.resultsLimit || 50000);
             }
             default: throw new Error("Unsupported typeName " + p.typeName);
@@ -132,7 +149,7 @@ window.geotab = {};
     }
     function handle(method, p) {
         if (method === "Get") return applySelector(handleGet(p), p);
-        if (method === "Add") { const id = "aid" + (addInData.length + 1); addInData.push({ ...p.entity, id }); return id; }
+        if (method === "Add") { window.__mock.settingsWrites++; const id = "aid" + (addInData.length + 1); addInData.push({ ...p.entity, id }); return id; }
         if (method === "Set" && p.typeName === "ExceptionEvent") {
             window.__mock.sets.push(p);
             if (NO_DISMISS) throw new Error("Set on ExceptionEvent is not allowed: state");
@@ -141,15 +158,15 @@ window.geotab = {};
             ev.state = p.entity.state;
             return null;
         }
-        if (method === "Set") { addInData = addInData.map(r => (r.id === p.entity.id ? { ...r, ...p.entity } : r)); return null; }
+        if (method === "Set") { window.__mock.settingsWrites++; addInData = addInData.map(r => (r.id === p.entity.id ? { ...r, ...p.entity } : r)); return null; }
         throw new Error("Unsupported method " + method);
     }
     window.__mockApi = {
         call(method, p, ok, fail) { setTimeout(() => { try { ok(handle(method, p)); } catch (e) { fail({ message: e.message }); } }, 5); },
         multiCall(calls, ok, fail) { setTimeout(() => { try { ok(calls.map(([m, p]) => handle(m, p))); } catch (e) { fail({ message: e.message }); } }, 10); },
-        getSession(cb) { cb({ database: "mockdb", userName: "tester@gpsfms.com", sessionId: "s1" }); }
+        getSession(cb) { cb({ database: "mockdb", userName: "tester@example.com", sessionId: "s1" }); }
     };
-    window.__mockState = { getGroupFilter() { return [{ id: "GroupCompanyId" }]; } };
+    window.__mockState = { getGroupFilter() { return [{ id: SCOPE && !FILTER_ROOT ? SCOPE : "GroupCompanyId" }]; } };
 })();
 </script>
 <script src="../dist/addin.js"></script>

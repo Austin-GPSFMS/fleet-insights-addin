@@ -28,6 +28,9 @@ export default function App({ api, groupFilter, focusNonce }) {
     // Custom date range ({from, to} as YYYY-MM-DD) — a view choice, not saved. null = the regular trend.
     const [range, setRange] = useState(null);
     const [settingsSection, setSettingsSection] = useState(null);
+    // View choices of a user who cannot see the whole company (Report-by, vehicles outside it).
+    // They apply to that user's screen only and are never written to the shared settings.
+    const [localView, setLocalView] = useState(null);
     const runId = useRef(0);
     // Fetched data per window, so switching between the trend and a date range (or back) is instant.
     const cache = useRef(new Map());
@@ -86,7 +89,9 @@ export default function App({ api, groupFilter, focusNonce }) {
         return () => { cancelled = true; };
     }, [api, groupKey, focusNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const effConfig = config;
+    // A user whose data access is limited to some groups: the server does not give them the company group.
+    const restricted = !!(refData && refData.tree.restricted);
+    const effConfig = useMemo(() => (config && restricted && localView ? normalizeConfig({ ...config, ...localView }) : config), [config, restricted, localView]);
 
     /* ---- scorable devices (excluded types / groups removed) ---- */
     const scopedRef = useMemo(() => {
@@ -185,6 +190,14 @@ export default function App({ api, groupFilter, focusNonce }) {
     /* ---- quick change of the display group from the dashboard (saved like any setting) ---- */
     const onSetDisplayGroup = useCallback(async id => {
         if (!config || !session) return;
+        if (restricted) {
+            // Shared settings belong to whoever can see the whole company; this only changes this user's view.
+            setLocalView({ displayGroupId: id || null, includeOutside: null });
+            setNodeId(null);
+            const nm = id && refData.tree.byId.get(id) ? refData.tree.byId.get(id).name : null;
+            notify(nm ? `Reporting by ${nm} — for your view only.` : "Reporting by all your groups — for your view only.");
+            return;
+        }
         const clean = normalizeConfig({ ...config, displayGroupId: id || null, includeOutside: null });
         setConfig(clean);
         setNodeId(null);
@@ -192,16 +205,17 @@ export default function App({ api, groupFilter, focusNonce }) {
         setConfigMeta(m => ({ ...m, recordId: r.recordId, source: r.persisted }));
         const name = id && refData && refData.tree.byId.get(id) ? refData.tree.byId.get(id).name : null;
         notify(name ? `Reporting by ${name} — saved for this database.` : "Reporting by all groups.");
-    }, [api, config, session, configMeta.recordId, refData, notify]);
+    }, [api, config, session, configMeta.recordId, refData, notify, restricted]);
 
     const onSetIncludeOutside = useCallback(async value => {
         if (!config || !session) return;
+        if (restricted) { setLocalView(v => ({ ...(v || {}), includeOutside: value })); setNodeId(null); return; }
         const clean = normalizeConfig({ ...config, includeOutside: value });
         setConfig(clean);
         setNodeId(null);
         const r = await saveConfig(api, session.database, clean, configMeta.recordId);
         setConfigMeta(m => ({ ...m, recordId: r.recordId, source: r.persisted }));
-    }, [api, config, session, configMeta.recordId]);
+    }, [api, config, session, configMeta.recordId, restricted]);
 
     const openSettings = useCallback(section => { setSaveInfo(null); setSettingsSection(section || null); setView("settings"); }, []);
 
@@ -246,7 +260,7 @@ export default function App({ api, groupFilter, focusNonce }) {
                 </div>
                 <div className="fi-actions">
                     {view === "dashboard" && <Button type="secondary" onClick={() => refresh(true)} disabled={loading || !config || !config.rules.length}>Refresh</Button>}
-                    {view === "dashboard"
+                    {view === "dashboard" && !restricted
                         ? <Button type="primary" onClick={() => openSettings(null)} disabled={!config || !refData}>Settings</Button>
                         : null}
                 </div>
@@ -259,7 +273,11 @@ export default function App({ api, groupFilter, focusNonce }) {
 
             {(!config || !refData) && !error && <Waiting isLoading description={progress || "Loading…"} />}
 
-            {config && refData && view === "settings" && (
+            {config && refData && view === "settings" && restricted && (
+                <EmptyState description="Fleet Insights has not been set up for this database yet. Someone with access to the whole company needs to open it once and choose the rules to track." />
+            )}
+
+            {config && refData && view === "settings" && !restricted && (
                 <Settings config={config} rules={refData.rules} devices={refData.devices} groups={refData.groups} tree={refData.tree}
                           onSave={onSave} saving={saving} saveInfo={saveInfo} focusSection={settingsSection}
                           hiddenCount={hidden.ids.length} onClearHidden={onClearHidden}
@@ -268,14 +286,16 @@ export default function App({ api, groupFilter, focusNonce }) {
 
             {config && scopedRef && view === "dashboard" && (
                 config.rules.length === 0
-                    ? <EmptyState description="No rules are being tracked yet. Open Settings to choose the exception rules and their weights." />
+                    ? <EmptyState description={restricted
+                        ? "Fleet Insights has not been set up for this database yet. Someone with access to the whole company needs to open it once and choose the rules to track."
+                        : "No rules are being tracked yet. Open Settings to choose the exception rules and their weights."} />
                     : !data
                         ? (error ? null : <Waiting isLoading description={progress || "Loading events and trips…"} />)
                         : data
                             ? <>
                                 {loading && <div className="fi-progress">{progress || "Refreshing…"}</div>}
                                 <Dashboard config={effConfig} periods={periods} refData={scopedRef} data={data} onSetDisplayGroup={onSetDisplayGroup}
-                                           range={range} onSetRange={setRange} onOpenSettings={openSettings} onSetIncludeOutside={onSetIncludeOutside}
+                                           range={range} onSetRange={setRange} onOpenSettings={restricted ? null : openSettings} onSetIncludeOutside={onSetIncludeOutside}
                                            tab={tab} setTab={setTab}
                                            nodeId={nodeId} setNodeId={setNodeId} session={session} onDismiss={onDismiss} notify={notify} />
                               </>

@@ -384,7 +384,7 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
 
             <section className="fi-card fi-card--flat fi-cg" ref={cgRef}>
                 <h4>Combined groups <span className="fi-muted">— report several groups as one, or one group minus another</span></h4>
-                <p className="fi-muted fi-small">Example: “Civil + Fleet” = include ILB Civil Underground and ILB Fleet; or include Southern California Division and exclude ILB Electric. A vehicle or driver counts when it is in any included group and in none of the excluded ones. Combined groups appear in the location picker, in the Groups table and in exports.</p>
+                <p className="fi-muted fi-small">Example: “Civil + Fleet” = include the Civil group and the Fleet group; or include a whole division and exclude one of its groups. A vehicle or driver counts when it is in any included group and in none of the excluded ones. Combined groups appear in the location picker, in the Groups table and in exports.</p>
                 {(draft.customGroups || []).length > 0 && (
                     <table className="fi-table fi-table--compact fi-cg-list">
                         <thead><tr><th>Name</th><th>Includes</th><th>Excludes</th><th className="fi-right">Vehicles</th><th style={{ width: 120 }}></th></tr></thead>

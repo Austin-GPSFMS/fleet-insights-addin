@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-    zeroAtFor, suggestSeverity, suggestWeights, weightsFromSeverity, profileGroupName, profileGroupSections, SEVERITY_FACTORS,
+    zeroAtFor, homeGroupId, suggestSeverity, suggestWeights, weightsFromSeverity, profileGroupName, profileGroupSections, SEVERITY_FACTORS,
     profileKeyFor, configForProfile, scoreAt, profilesAt,
     resolveScope, inScope, devicesInScope, shouldIncludeOutside, buildRangePeriods, focusLabel, lastBarLabel,
     displayGroupLabel, isSystemGroupId,
@@ -272,9 +272,9 @@ test("scopes: a sub-group as the report anchor only contains its own vehicles; c
         { id: "GroupCompanyId", name: "Company", children: [{ id: "gLoc" }] },
         { id: "gLoc", name: "Locations", children: [{ id: "gSoCal" }, { id: "gNorCal" }] },
         { id: "gSoCal", name: "Southern California Division", children: [{ id: "gCivil" }, { id: "gElectric" }, { id: "gFleet" }] },
-        { id: "gCivil", name: "ILB Civil Underground", children: [] },
-        { id: "gElectric", name: "ILB Electric", children: [] },
-        { id: "gFleet", name: "ILB Fleet", children: [] },
+        { id: "gCivil", name: "Civil Underground", children: [] },
+        { id: "gElectric", name: "Electric", children: [] },
+        { id: "gFleet", name: "Fleet Crew", children: [] },
         { id: "gNorCal", name: "Northern California division", children: [] }
     ];
     const tree = buildGroupTree(groups);
@@ -315,7 +315,7 @@ test("scopes: a sub-group as the report anchor only contains its own vehicles; c
     assert.equal(resolveScope("custom:gone", tree, cfg, "gSoCal").id, "gSoCal");
 
     // outside rule: auto = only when the anchor covers ≥ 75% of the fleet
-    assert.equal(shouldIncludeOutside(cfg, 60, 909), true);     // Locations at ILB
+    assert.equal(shouldIncludeOutside(cfg, 60, 909), true);     // a parent group that covers most of the fleet
     assert.equal(shouldIncludeOutside(cfg, 580, 909), false);   // one division
     assert.equal(shouldIncludeOutside(cfg, 0, 909), false);
     assert.equal(shouldIncludeOutside({ includeOutside: true }, 580, 909), true);
@@ -412,17 +412,17 @@ test("weight profiles: a division scores with its own weights; mixed totals are 
 
 test("suggested weights: three levels by rule name, GoAnalytics-like proportions, always total 100", () => {
     assert.deepEqual(SEVERITY_FACTORS, { high: 2, medium: 1.5, mild: 1 });
-    // The ILB rule set, with the levels GoAnalytics shows in its Score Breakdown
-    const ilb = [
-        ["Cell phone use", "high"], ["Distracted Driving 35+", "high"], ["Speeding +15 Over Posted (Agregious)", "high"],
+    // A typical camera + telematics rule set, with the levels GoAnalytics shows in its Score Breakdown
+    const ruleSet = [
+        ["Cell phone use", "high"], ["Distracted Driving 35+", "high"], ["Speeding +15 Over Posted (Egregious)", "high"],
         ["Lens obstruction", "medium"], ["Speeding +10 Over Posted", "medium"],
         ["Driver Seat Belt +25 MPH", "mild"], ["Hard Acceleration - Outside Zones", "mild"],
         ["Harsh Braking - Vehicle Type + 15 MPH", "mild"], ["Harsh Cornering - Vehicle Type + 15 MPH", "mild"]
     ];
-    for (const [name, level] of ilb) assert.equal(suggestSeverity(name), level, name);
-    const rules = suggestWeights(ilb.map(([name], i) => ({ id: "r" + i, name, weight: 0, maxRate: 10 + i })));
+    for (const [name, level] of ruleSet) assert.equal(suggestSeverity(name), level, name);
+    const rules = suggestWeights(ruleSet.map(([name], i) => ({ id: "r" + i, name, weight: 0, maxRate: 10 + i })));
     assert.deepEqual(rules.map(r => r.weight), [16, 16, 16, 12, 12, 7, 7, 7, 7]);
-    assert.deepEqual(rules.map(r => r.maxRate), ilb.map((x, i) => 10 + i));          // sensitivity is left alone
+    assert.deepEqual(rules.map(r => r.maxRate), ruleSet.map((x, i) => 10 + i));          // sensitivity is left alone
     assert.deepEqual(Object.keys(rules[0]), ["id", "name", "weight", "maxRate"]);     // nothing extra is stored
     // rules of one level always match when whole numbers allow it
     const odd = weightsFromSeverity([
@@ -447,8 +447,8 @@ test("weights for a group: the most specific group wins; combined groups can hav
         { id: "gLoc", name: "Locations", children: [{ id: "gSo" }, { id: "gNor" }] },
         { id: "gSo", name: "Southern California Division", children: [{ id: "gCivil" }, { id: "gElec" }, { id: "gFleet" }] },
         { id: "gNor", name: "Northern California division", children: [] },
-        { id: "gCivil", name: "ILB Civil Underground", children: [] },
-        { id: "gElec", name: "ILB Electric", children: [] },
+        { id: "gCivil", name: "Civil Underground", children: [] },
+        { id: "gElec", name: "Electric", children: [] },
         { id: "gFleet", name: "Fleet Shop", children: [] }
     ];
     const tree = buildGroupTree(groups);
@@ -491,7 +491,7 @@ test("weights for a group: the most specific group wins; combined groups can hav
     ]);
     // anchored on one division: its sub-groups first, the divisions still listed
     assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules, displayGroupId: "gSo" }), ilbTree)), [
-        "Southern California Division: Fleet Shop, ILB Civil Underground, ILB Electric",
+        "Southern California Division: Civil Underground, Electric, Fleet Shop",
         "Locations: Idaho division, Northern California division, Southern California Division"
     ]);
     // groups that already have their own weights drop out; no anchor → the top-level groups, no system groups
@@ -499,7 +499,7 @@ test("weights for a group: the most specific group wins; combined groups can hav
         "Locations: Idaho division, Southern California Division");
     assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules }), ilbTree)), ["Groups: ALL ASSETS"]);
     assert.equal(profileGroupName("custom:cf", cfg, tree), "Civil + Fleet");
-    assert.equal(profileGroupName("gElec", cfg, tree), "ILB Electric");
+    assert.equal(profileGroupName("gElec", cfg, tree), "Electric");
 });
 
 test("volume-based scoring: one sensitivity, no ceiling per rule, total stops at 0", () => {
@@ -547,6 +547,55 @@ test("volume-based scoring: one sensitivity, no ceiling per rule, total stops at
     assert.equal(scoreAt(agg3.byDevice.get("d"), 1, volP), 0);                       // 50 × 100 ÷ 25 = 200 lost → 0
     const both3 = sumSeries([agg3.byDevice.get("d"), agg3.byDevice.get("e")], 2);
     assert.equal(scoreAt(both3, 1, volP), 0);                                        // (−100 + 100) ÷ 2 = 0
+});
+
+test("a user limited to some groups: no company group in the list, nothing loops, the report starts from their group", () => {
+    // What the server returns to a user whose data access is one division: that group and the
+    // groups under it. No company group, no "Locations" above it.
+    const groups = [
+        { id: "gSo", name: "Southern California Division", children: [{ id: "gCivil" }, { id: "gElec" }] },
+        { id: "gCivil", name: "Civil Underground", children: [] },
+        { id: "gElec", name: "Electric", children: [] },
+        { id: "GroupVehicleId", name: "Vehicle", children: [] }
+    ];
+    const tree = buildGroupTree(groups);
+    assert.equal(tree.restricted, true);
+    assert.equal(tree.byId.has("GroupCompanyId"), true);                                  // a stand-in top group
+    assert.deepEqual(tree.childrenOf.get("GroupCompanyId"), ["gSo"]);                     // system groups are not hung under it
+    assert.equal(tree.parentOf.get("gSo"), "GroupCompanyId");
+    const rules = [{ id: "a", name: "A", weight: 100, maxRate: 10 }];
+    // the shared settings point at groups this user cannot see
+    const cfg = normalizeConfig({ version: 2, rules, displayGroupId: "gLocations", customGroups: [{ id: "x", name: "Two divisions", include: ["gSo", "gNor"] }],
+        profiles: [{ id: "p", groupId: "gNor", rules }] });
+    assert.equal(homeGroupId(cfg, tree), "gSo");                                          // their one division
+    // every way into resolveScope returns — this is the call that never returned and blanked the page
+    const home = resolveScope(homeGroupId(cfg, tree), tree, cfg, homeGroupId(cfg, tree));
+    assert.equal(home.id, "gSo");
+    assert.deepEqual(home.childIds, ["gCivil", "gElec"]);
+    assert.deepEqual(home.crumbs.map(c => c.name), ["Southern California Division"]);     // the stand-in group is not shown in the path
+    assert.equal(resolveScope("gLocations", tree, cfg, "gLocations").wholeFleet, true);   // unknown id and unknown home → everything they can see
+    assert.equal(resolveScope("nope", tree, cfg, "gSo").id, "gSo");
+    assert.equal(resolveScope("GroupCompanyId", tree, cfg, "gSo").wholeFleet, true);
+    assert.deepEqual(resolveScope("GroupCompanyId", tree, cfg, "gSo").childIds, ["gSo"]);
+    // even a tree with no top at all (hand-built, should not happen) cannot loop
+    const bare = { byId: new Map(), parentOf: new Map(), childrenOf: new Map(), descendants: id => new Set([id]), roots: [] };
+    assert.equal(resolveScope("anything", bare, cfg, "gLocations").wholeFleet, true);
+    // scoring helpers keep working with settings that mention unseen groups
+    assert.equal(profileKeyFor([{ id: "gCivil" }], cfg, tree), "default");
+    assert.deepEqual(scorableDevices([{ id: "d", groups: [{ id: "gCivil" }], deviceType: "GO9" }], cfg, tree).map(d => d.id), ["d"]);
+    assert.equal(displayGroupLabel([{ id: "gCivil" }, { id: "GroupVehicleId" }, { id: "gUnseen" }], { ...cfg, displayGroupId: "gSo" }, tree), "Civil Underground");
+    assert.equal(profileGroupSections(cfg, tree)[0].label, "Southern California Division");
+    // two visible divisions → the report starts above them and compares the two
+    const two = buildGroupTree([{ id: "gSo", name: "SoCal", children: [] }, { id: "gOr", name: "Oregon", children: [] }]);
+    assert.equal(homeGroupId(cfg, two), "GroupCompanyId");
+    assert.deepEqual(resolveScope(homeGroupId(cfg, two), two, cfg, homeGroupId(cfg, two)).childIds, ["gSo", "gOr"]);
+    assert.deepEqual(breadcrumb("gSo", two).map(c => c.name), ["SoCal"]);
+    // a user who sees the Report-by group uses it; a full-access user is not "restricted"
+    const full = buildGroupTree([{ id: "GroupCompanyId", name: "Company", children: [{ id: "gLocations" }] }, { id: "gLocations", name: "Locations", children: [{ id: "gSo" }] }, ...groups.slice(0, 3)]);
+    assert.equal(full.restricted, false);
+    assert.equal(homeGroupId(cfg, full), "gLocations");
+    assert.equal(homeGroupId(normalizeConfig({ version: 2, rules }), full), "GroupCompanyId");
+    assert.deepEqual(breadcrumb("gSo", full).map(c => c.name), ["Company", "Locations", "Southern California Division"]);
 });
 
 console.log(`\n${passed} tests passed`);

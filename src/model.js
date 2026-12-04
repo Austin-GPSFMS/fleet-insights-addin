@@ -151,7 +151,7 @@ export const SEVERITIES = ["high", "medium", "mild"];
 export const SEVERITY_LABELS = { high: "High", medium: "Medium", mild: "Mild" };
 /**
  * How much one event of each level counts relative to a Mild one. Estimated from a GoAnalytics
- * scorecard (ILB SoCal, 103 drivers, 7 days): High ≈ 1.8 × Mild (80% range 1.5–2.3), Medium not
+ * scorecard (one division, 103 drivers, 7 days): High ≈ 1.8 × Mild (80% range 1.5–2.3), Medium not
  * distinguishable from Mild (0.6–1.1, biased low because speeding goes with highway miles). The
  * scorecard has no distance column, so these are estimates, not GoAnalytics' published values.
  */
@@ -491,7 +491,7 @@ export function profileGroupSections(config, tree) {
     const usable = id => id !== ROOT_GROUP_ID && !isSystemGroupId(id) && tree.byId.has(id) && !taken.has(id);
     const kidsOf = id => (tree.childrenOf.get(id) || []).filter(usable)
         .map(k => ({ id: k, label: String(tree.byId.get(k).name) })).sort((a, b) => a.label.localeCompare(b.label));
-    const home = config.displayGroupId && tree.byId.has(config.displayGroupId) ? config.displayGroupId : ROOT_GROUP_ID;
+    const home = homeGroupId(config, tree);
     const out = [];
     const own = kidsOf(home);
     if (own.length) out.push({ label: home === ROOT_GROUP_ID ? "Groups" : String(tree.byId.get(home).name), items: own });
@@ -854,8 +854,32 @@ export function buildGroupTree(groups) {
         cache.set(id, set);
         return set;
     }
-    const roots = groups.filter(g => !parentOf.has(g.id)).map(g => g.id);
-    return { byId, parentOf, childrenOf, descendants, roots };
+    // A user whose data access is limited to certain groups gets only those groups (and the ones
+    // under them) from the server — not the company group and not the groups above their own.
+    // Give the tree a stand-in root holding whatever top-level groups they can see, so every
+    // "start from the top" path still has somewhere to start.
+    const restricted = !byId.has(ROOT_GROUP_ID);
+    if (restricted) {
+        const tops = groups.filter(g => !parentOf.has(g.id) && !isSystemGroupId(g.id)).map(g => g.id);
+        byId.set(ROOT_GROUP_ID, { id: ROOT_GROUP_ID, name: "All groups", children: tops.map(id => ({ id })), virtual: true });
+        childrenOf.set(ROOT_GROUP_ID, tops);
+        for (const k of tops) parentOf.set(k, ROOT_GROUP_ID);
+    }
+    const roots = [...byId.keys()].filter(id => !parentOf.has(id));
+    return { byId, parentOf, childrenOf, descendants, roots, restricted };
+}
+
+/**
+ * The group a report starts from: the Report-by group when this user can see it; for a user who
+ * only sees one top-level group (their own division), that group; otherwise the top of the tree.
+ */
+export function homeGroupId(config, tree) {
+    if (config && config.displayGroupId && tree.byId.has(config.displayGroupId)) return config.displayGroupId;
+    if (tree.restricted) {
+        const tops = tree.childrenOf.get(ROOT_GROUP_ID) || [];
+        if (tops.length === 1) return tops[0];
+    }
+    return ROOT_GROUP_ID;
 }
 
 export const ROOT_GROUP_ID = "GroupCompanyId";
@@ -938,7 +962,12 @@ export function resolveScope(nodeId, tree, config, homeId = ROOT_GROUP_ID) {
         }
         return resolveScope(homeId, tree, config, homeId);
     }
-    if (!tree.byId.has(id)) return id === homeId ? resolveScope(ROOT_GROUP_ID, tree, config, ROOT_GROUP_ID) : resolveScope(homeId, tree, config, homeId);
+    if (!tree.byId.has(id)) {
+        // Never look for the top again once the top itself is missing — that loop blanked the page
+        // for users without access to the company group.
+        if (id === ROOT_GROUP_ID) return { id, name: "All groups", custom: false, wholeFleet: true, include: new Set(), exclude: new Set(), childIds: [], crumbs: [] };
+        return id === homeId ? resolveScope(ROOT_GROUP_ID, tree, config, ROOT_GROUP_ID) : resolveScope(homeId, tree, config, homeId);
+    }
     return {
         id, name: tree.byId.get(id).name, custom: false, wholeFleet: id === ROOT_GROUP_ID,
         include: tree.descendants(id), exclude: new Set(), childIds: tree.childrenOf.get(id) || [],
@@ -977,9 +1006,12 @@ export function shouldIncludeOutside(config, outsideCount, totalCount) {
 export function breadcrumb(nodeId, tree) {
     const out = [];
     let cur = nodeId;
-    while (cur) {
+    let guard = 0;
+    while (cur && guard++ < 100) {
         const g = tree.byId.get(cur);
-        out.unshift({ id: cur, name: g ? g.name : cur });
+        // The stand-in root of a restricted user's tree is not a real group — leave it out of the path,
+        // unless it is the node being shown.
+        if (!(g && g.virtual) || cur === nodeId) out.unshift({ id: cur, name: g ? g.name : cur });
         cur = tree.parentOf.get(cur);
     }
     return out;

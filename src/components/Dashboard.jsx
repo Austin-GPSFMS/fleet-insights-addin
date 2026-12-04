@@ -3,7 +3,7 @@ import { Button } from "@geotab/zenith/dist/button/button";
 import {
     sumSeries, summarize, scoreSeries, ruleBreakdown, groupRollup, median,
     resolveScope, inScope, devicesInScope, shouldIncludeOutside, focusLabel, lastBarLabel, CUSTOM_PREFIX, profilesAt, DEFAULT_PROFILE, profileGroupName,
-    fmtScore, fmtDelta, fmtDistance, fmtRate, rateUnitLabel, scoreUnitLabel, bandFor, displayGroupLabel, ROOT_GROUP_ID
+    fmtScore, fmtDelta, fmtDistance, fmtRate, rateUnitLabel, scoreUnitLabel, bandFor, displayGroupLabel, homeGroupId, ROOT_GROUP_ID
 } from "../model.js";
 import { driverLabel } from "../api.js";
 import { exportScorecardExcel, exportScorecardPdf } from "../export.js";
@@ -15,8 +15,12 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
                             range, onSetRange, onOpenSettings, onSetIncludeOutside, tab, setTab }) {
     const [unassignedOnly, setUnassignedOnly] = useState(false);
     const tree = refData.tree;
-    // Home node: the display group (e.g. "Locations") when one is configured, else the company root.
-    const homeId = config.displayGroupId && tree.byId.has(config.displayGroupId) ? config.displayGroupId : ROOT_GROUP_ID;
+    // Home node: the Report-by group (e.g. "Locations") when this user can see it; a user limited to
+    // one division starts from that division; otherwise the top of the tree.
+    const homeId = homeGroupId(config, tree);
+    const restricted = !!tree.restricted;
+    // Rows are labelled by the home group's sub-groups (same as the Report-by group for most users).
+    const labelConfig = useMemo(() => (config.displayGroupId === homeId ? config : { ...config, displayGroupId: homeId === ROOT_GROUP_ID ? null : homeId }), [config, homeId]);
     const homeScope = useMemo(() => resolveScope(homeId, tree, config, homeId), [homeId, tree, config]);
     // Vehicles outside the Report-by group. They are only reported (as "Unassigned") when the group
     // is meant to cover the whole fleet — otherwise picking one division would drag everyone else in.
@@ -27,8 +31,15 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
         return sc.id === homeId && includeOutside ? { ...sc, wholeFleet: true } : sc;
     }, [nodeIdProp, homeId, tree, config, includeOutside]);
     const nodeId = scope.id;
-    const customGroups = config.customGroups || [];
+    // A restricted user only gets the combined groups they can see in full — a part of one would
+    // carry the combined group's name but not its vehicles.
+    const customGroups = useMemo(() => (config.customGroups || []).filter(cg => !restricted || cg.include.every(id => tree.byId.has(id))), [config, restricted, tree]);
     useEffect(() => { setUnassignedOnly(false); }, [nodeId]);
+    // Nothing to compare at the starting point (a single division with no sub-groups): open its vehicles.
+    useEffect(() => {
+        const atHome = !nodeIdProp || nodeIdProp === homeId;
+        if (tab === "groups" && atHome && homeScope.childIds.length === 0) setTab("vehicles");
+    }, [homeId, nodeIdProp]); // eslint-disable-line react-hooks/exhaustive-deps
     const pickTab = k => { setTab(k); setUnassignedOnly(false); };
     const [detail, setDetail] = useState(null); // { kind: "vehicle"|"driver", id }
     const n = periods.length;
@@ -56,9 +67,9 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
 
     const groupNameOf = useMemo(() => {
         const m = new Map();
-        for (const d of refData.devices) m.set(d.id, displayGroupLabel(d.groups, config, refData.tree));
+        for (const d of refData.devices) m.set(d.id, displayGroupLabel(d.groups, labelConfig, refData.tree));
         return m;
-    }, [refData, config]);
+    }, [refData, labelConfig]);
 
     const realGroupRows = useMemo(
         () => groupRollup({ nodeId, tree, devices: scopeDevices, byDevice: data.byDevice, config, nPeriods: n, idx: focusIdx, childIds: scope.childIds }),
@@ -128,13 +139,13 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
             const dev = lt ? refData.devicesById.get(lt.deviceId) : null;
             const user = refData.driversById.get(id);
             let group = "";
-            if (driverInFamily(user)) group = displayGroupLabel(user.groups, config, refData.tree);
+            if (driverInFamily(user)) group = displayGroupLabel(user.groups, labelConfig, refData.tree);
             else if (dev) group = groupNameOf.get(dev.id) || "";
-            if (!group && user) group = displayGroupLabel(user.groups, config, refData.tree);
+            if (!group && user) group = displayGroupLabel(user.groups, labelConfig, refData.tree);
             rows.push({ id, name: driverLabel(user) || id, group, second: dev ? dev.name : "", kind: "driver", series: s, ...summarize(s, config, focusIdx) });
         }
         return rows;
-    }, [data, refData, config, focusIdx, groupNameOf, family]);
+    }, [data, refData, config, labelConfig, focusIdx, groupNameOf, family]);
     const driverRows = useMemo(() => buildDriverRows(scopeIds, scope, wholeFleetScope), [buildDriverRows, scopeIds, scope, wholeFleetScope]);
 
     const crumbs = scope.crumbs;
@@ -283,7 +294,8 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
                             <div className="fi-reportby">
                                 <span className="fi-muted">Report by</span>
                                 <select className="fi-input fi-input--inline" value={homeId === ROOT_GROUP_ID ? "" : homeId} onChange={e => onSetDisplayGroup && onSetDisplayGroup(e.target.value || null)} aria-label="Report by parent group">
-                                    <option value="">All groups (company tree)</option>
+                                    <option value="">{restricted ? "All my groups" : "All groups (company tree)"}</option>
+                                    {homeId !== ROOT_GROUP_ID && !parentGroups.some(g => g.id === homeId) && <option value={homeId}>{homeName}</option>}
                                     {parentGroups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
                                 </select>
                                 {homeId === ROOT_GROUP_ID && suggestedParent && (
@@ -318,12 +330,14 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
                                     {homeId !== ROOT_GROUP_ID && homeChildren.map(cid => (
                                         <option key={cid} value={cid}>{(tree.byId.get(cid) || {}).name || cid}</option>
                                     ))}
-                                    {homeId !== ROOT_GROUP_ID && homeUnassigned > 0 && <option value="__unassigned">Unassigned vehicles</option>}
+                                    {homeId !== ROOT_GROUP_ID && homeChildren.length > 0 && homeUnassigned > 0 && <option value="__unassigned">Unassigned vehicles</option>}
                                     {nodeId !== homeId && !homeChildren.includes(nodeId) && !scope.custom && <option value="__other">{scope.name}</option>}
-                                    <optgroup label="Combined groups">
-                                        {customGroups.map(cg => <option key={cg.id} value={CUSTOM_PREFIX + cg.id}>{cg.name}</option>)}
-                                        <option value="__new">+ New combined group…</option>
-                                    </optgroup>
+                                    {(customGroups.length > 0 || onOpenSettings) && (
+                                        <optgroup label="Combined groups">
+                                            {customGroups.map(cg => <option key={cg.id} value={CUSTOM_PREFIX + cg.id}>{cg.name}</option>)}
+                                            {onOpenSettings && <option value="__new">+ New combined group…</option>}
+                                        </optgroup>
+                                    )}
                                 </select>
                             )}
                             <div className="fi-tabs" role="tablist">

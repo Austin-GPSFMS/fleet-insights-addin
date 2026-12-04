@@ -193,3 +193,8 @@ g:hover > .fi-bar { fill: var(--fi-navy); }
 .fi-weightsnote { color: var(--fi-navy); font-weight: 500; }
 
 .fi-sevhint { margin: 8px 0 0; }
+
+/* shown instead of a blank page when drawing fails */
+.fi-crash { margin-top: 12px; padding: 16px 18px; background: var(--fi-bad-bg); border: 1px solid var(--fi-bad); border-radius: 10px; color: var(--fi-ink); max-width: 760px; }
+.fi-crash p { margin: 8px 0 0; font-size: 13px; }
+.fi-crash code { display: block; margin-top: 8px; padding: 8px 10px; background: #fff; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
