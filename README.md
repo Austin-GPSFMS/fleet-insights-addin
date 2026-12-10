@@ -101,6 +101,20 @@ session. No proxy, no server, no data leaves Geotab. Settings are stored in the 
   full tree is behind "Other groups…". A combined group can have its own weights. When a vehicle is in
   two groups that both have weights, the more specific one wins (sub-group over division; a combined
   group over the division it is built from).
+- **Coaching (showcase mode)** — a second page beside Scores. For a chosen calendar week it lists
+  every driver who has reached a coaching step on a tracked rule: at 3 events of the same rule the
+  driver is due a warning, at 5 the driver's supervisor is included. Both numbers can be changed for
+  all rules or per rule, and a rule can be left out of coaching (Settings → Coaching). Supervisor
+  emails are kept per division (the Report-by group's sub-groups), with an "All other drivers" list.
+  "Preview email" shows the exact message (To, Cc, subject, text with the events and vehicles);
+  "Log as sent (demo)" stores a coaching record — driver, rule, week, count, the two numbers in force,
+  who it was addressed to, the message, the event ids, who logged it and when — as its own AddInData
+  record, marked `demo`. A driver warned at 3 who later reaches 5 in the same week shows "supervisor
+  step to send". The Coaching log lists every record and exports to CSV. Events where no driver was
+  identified are listed per vehicle; nobody can be written to for those.
+  **Nothing is emailed.** The add-in only runs while someone has it open, so automatic sending needs
+  a scheduled job outside MyGeotab; the record format already carries what that job would write.
+  A driver's address is their MyGeotab user name when it is an email address.
 - **Users with limited data access** — a user whose MyGeotab access is one division (or a few
   groups) does not receive the company group or the groups above their own from the server. The
   report then starts from what they can see: their one division (its sub-groups on the Groups tab, or

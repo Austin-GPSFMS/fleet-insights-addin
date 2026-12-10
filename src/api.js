@@ -292,3 +292,40 @@ export async function saveHidden(api, database, entries, recordId) {
         return { recordId, persisted: "browser", error: friendlyError(e) };
     }
 }
+
+/* ------------------------------ coaching log ------------------------------ */
+
+const COACH_KEY = "fleetInsights.coaching";
+
+/**
+ * Every coaching record for this database, newest first. Each one is its own AddInData record
+ * (a record's details are size-limited). Entries that could not be written to the database are
+ * kept in this browser and marked `local: true`.
+ */
+export async function loadCoachingLog(api, database) {
+    let fromServer = [];
+    try {
+        const recs = await call(api, "Get", { typeName: "AddInData", search: { addInId: ADDIN_ID } });
+        fromServer = (recs || []).map(r => ({ recordId: r.id, ...(parseDetails(r.details) || {}) })).filter(r => r.type === "coaching" && r.key);
+    } catch (e) { /* fall through to local */ }
+    let local = [];
+    try { local = JSON.parse(localStorage.getItem(`${COACH_KEY}.${database}`) || "[]"); } catch (e) { local = []; }
+    const seen = new Set(fromServer.map(r => `${r.key}|${r.level}|${r.loggedAt}`));
+    const merged = [...fromServer, ...local.filter(r => r && r.key && !seen.has(`${r.key}|${r.level}|${r.loggedAt}`)).map(r => ({ ...r, local: true }))];
+    return merged.sort((a, b) => String(b.loggedAt).localeCompare(String(a.loggedAt)));
+}
+
+/** Store one coaching record. Returns { record, persisted: "database" | "browser", error? }. */
+export async function addCoachingRecord(api, database, record) {
+    try {
+        const id = await call(api, "Add", { typeName: "AddInData", entity: { addInId: ADDIN_ID, details: record, groups: [{ id: "GroupCompanyId" }] } });
+        return { record: { ...record, recordId: id }, persisted: "database" };
+    } catch (e) {
+        try {
+            const list = JSON.parse(localStorage.getItem(`${COACH_KEY}.${database}`) || "[]");
+            list.unshift(record);
+            localStorage.setItem(`${COACH_KEY}.${database}`, JSON.stringify(list.slice(0, 500)));
+        } catch (e2) { /* ignore */ }
+        return { record: { ...record, local: true }, persisted: "browser", error: friendlyError(e) };
+    }
+}

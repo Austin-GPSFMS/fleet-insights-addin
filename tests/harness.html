@@ -89,7 +89,12 @@ window.geotab = {};
         for (let t = now - SPAN; t < now; t += DAY) trips.push({ id: "t" + (++tid), start: new Date(t + 3600000).toISOString(), stop: new Date(t + 7200000).toISOString(), distance: 20, device: { id: d.id } });
     }
     // Settings an administrator saved earlier (tests pass them in before the page loads).
-    let addInData = Array.isArray(window.__seedAddInData) ? window.__seedAddInData.map(r => ({ ...r })) : [];
+    // Kept for the life of the browser tab, like a database would be across page reloads.
+    const savedAddInData = (() => { try { return JSON.parse(sessionStorage.getItem("mockAddInData") || "null"); } catch (e) { return null; } })();
+    let addInData = savedAddInData || (Array.isArray(window.__seedAddInData) ? window.__seedAddInData.map(r => ({ ...r })) : []);
+    const persistAddInData = () => { try { sessionStorage.setItem("mockAddInData", JSON.stringify(addInData)); } catch (e) { /* ignore */ } };
+    // ?noadd=1: the database refuses new add-in records (a user without that clearance).
+    const NO_ADD = /[?&]noadd=1/.test(location.search);
     // ?scope=<groupId>: act as a user whose data access is limited to that group. The server then
     // returns only that group and the groups under it — not the company group, not the groups above.
     const SCOPE = (/[?&]scope=([^&]+)/.exec(location.search) || [])[1] || null;
@@ -149,7 +154,10 @@ window.geotab = {};
     }
     function handle(method, p) {
         if (method === "Get") return applySelector(handleGet(p), p);
-        if (method === "Add") { window.__mock.settingsWrites++; const id = "aid" + (addInData.length + 1); addInData.push({ ...p.entity, id }); return id; }
+        if (method === "Add") {
+            if (NO_ADD) throw new Error("Access denied: AddInData");
+            window.__mock.settingsWrites++; const id = "aid" + (addInData.length + 1); addInData.push({ ...p.entity, id }); persistAddInData(); return id;
+        }
         if (method === "Set" && p.typeName === "ExceptionEvent") {
             window.__mock.sets.push(p);
             if (NO_DISMISS) throw new Error("Set on ExceptionEvent is not allowed: state");
@@ -158,7 +166,7 @@ window.geotab = {};
             ev.state = p.entity.state;
             return null;
         }
-        if (method === "Set") { window.__mock.settingsWrites++; addInData = addInData.map(r => (r.id === p.entity.id ? { ...r, ...p.entity } : r)); return null; }
+        if (method === "Set") { window.__mock.settingsWrites++; addInData = addInData.map(r => (r.id === p.entity.id ? { ...r, ...p.entity } : r)); persistAddInData(); return null; }
         throw new Error("Unsupported method " + method);
     }
     window.__mockApi = {

@@ -41,7 +41,12 @@ export const DEFAULT_CONFIG = Object.freeze({
     //             event keeps costing points until the score reaches 0, so a high volume of one
     //             kind of event is not hidden. This is how GoAnalytics ranks.
     scoreMode: "capped",
-    volumeZeroAt: 25           // volume mode: events per 1,000 (mi|km) at which a rule has cost its whole weight
+    volumeZeroAt: 25,          // volume mode: events per 1,000 (mi|km) at which a rule has cost its whole weight
+    // Coaching: a driver who reaches `warnAt` events of one tracked rule in a calendar week is due a
+    // warning; at `escalateAt` their supervisor is included. `rules[ruleId]` may override the two
+    // numbers or switch a rule off; `supervisors[groupId]` holds that group's supervisor email(s),
+    // with "*" as the list for drivers in no listed group.
+    coaching: { enabled: true, warnAt: 3, escalateAt: 5, rules: {}, supervisors: {} }
 });
 
 /** Geotab system groups have fixed ids like GroupCompanyId / GroupVehicleId / GroupAssetTypeId. */
@@ -290,6 +295,7 @@ export function normalizeConfig(raw) {
         }))
         : [];
     c.includeOutside = c.includeOutside === true ? true : c.includeOutside === false ? false : null;
+    c.coaching = normalizeCoaching(c.coaching, c.rules);
     c.scoreMode = c.scoreMode === "volume" ? "volume" : "capped";
     c.volumeZeroAt = Math.max(0.1, num(c.volumeZeroAt, DEFAULT_CONFIG.volumeZeroAt));
     // Profiles always carry exactly the tracked rules; missing entries inherit the default weight.
@@ -308,6 +314,35 @@ export function normalizeConfig(raw) {
     c.version = 2;
     delete c.normalization;
     return c;
+}
+
+/** Whole number ≥ 1, or the default. */
+function count(v, d) {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n >= 1 ? n : d;
+}
+
+function normalizeCoaching(raw, rules) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const warnAt = count(r.warnAt, 3);
+    const escalateAt = Math.max(warnAt, count(r.escalateAt, Math.max(5, warnAt)));
+    const tracked = new Set((rules || []).map(x => x.id));
+    const perRule = {};
+    for (const [id, v] of Object.entries(r.rules && typeof r.rules === "object" ? r.rules : {})) {
+        if (!tracked.has(id) || !v || typeof v !== "object") continue;
+        const o = {};
+        if (v.off) o.off = true;
+        if (v.warnAt != null && v.warnAt !== "") o.warnAt = count(v.warnAt, warnAt);
+        if (v.escalateAt != null && v.escalateAt !== "") o.escalateAt = count(v.escalateAt, escalateAt);
+        if (o.warnAt != null && o.escalateAt != null && o.escalateAt < o.warnAt) o.escalateAt = o.warnAt;
+        if (Object.keys(o).length) perRule[id] = o;
+    }
+    const supervisors = {};
+    for (const [gid, v] of Object.entries(r.supervisors && typeof r.supervisors === "object" ? r.supervisors : {})) {
+        const list = parseEmails(v).join(", ");
+        if (list) supervisors[String(gid)] = list;
+    }
+    return { enabled: r.enabled !== false, warnAt, escalateAt, rules: perRule, supervisors };
 }
 
 /** A weight profile on a combined group is dropped when that combined group no longer exists. */
@@ -822,6 +857,170 @@ export function ruleBreakdown(series, config, idx) {
             total: series.counts.reduce((a, cc) => a + (cc[r.id] || 0), 0)
         };
     }).sort((a, b) => b.impact - a.impact || b.current - a.current);
+}
+
+/* ------------------------------ coaching ------------------------------ */
+
+/** "a@x.com; b@x.com" (or an array) → ["a@x.com", "b@x.com"], keeping only things shaped like an address. */
+export function parseEmails(v) {
+    const parts = Array.isArray(v) ? v : String(v == null ? "" : v).split(/[\s,;]+/);
+    return [...new Set(parts.map(x => String(x).trim()).filter(x => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)))];
+}
+
+/** The two numbers for one rule: { warnAt, escalateAt, off }. */
+export function coachingThresholds(config, ruleId) {
+    const c = (config && config.coaching) || DEFAULT_CONFIG.coaching;
+    const o = (c.rules || {})[ruleId] || {};
+    const warnAt = o.warnAt != null ? o.warnAt : c.warnAt;
+    const escalateAt = Math.max(warnAt, o.escalateAt != null ? o.escalateAt : c.escalateAt);
+    return { warnAt, escalateAt, off: !!o.off || c.enabled === false };
+}
+
+/** MyGeotab uses placeholder ids when nobody was identified as the driver. */
+export function isNoDriver(id) {
+    return !id || /^(Unknown|No)Driver/i.test(String(id));
+}
+
+/** Local calendar day as YYYY-MM-DD — the stable name of a coaching week (its first day). */
+export function dayKey(t) {
+    const d = new Date(t);
+    const pad = v => String(v).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * The calendar weeks coaching can be worked out for: weeks that lie completely inside the data
+ * that was loaded ([from, to]), newest last. The last one is the current week "so far".
+ */
+export function coachingWeeks(now, weekStart, from, max = 8) {
+    return buildPeriods(now, "week", max, weekStart).filter(w => w.start >= from).map(w => ({ ...w, key: dayKey(w.start) }));
+}
+
+/**
+ * Who has reached a coaching step in one week.
+ *   rows     one per driver + rule at or above the rule's warning number:
+ *            { key, weekKey, driverId, ruleId, ruleName, count, level (1 = driver warning,
+ *              2 = supervisor included), warnAt, escalateAt, events:[{id, at, deviceId}], deviceIds }
+ *   noDriver the same count per vehicle + rule for events where no driver was identified —
+ *            nobody can be written to for those.
+ * `deviceIds` (a Set) limits the count to vehicles that are scored.
+ */
+export function coachingQueue({ exceptions, week, config, deviceIds }) {
+    const names = new Map(config.rules.map(r => [r.id, r.name]));
+    const byKey = new Map(), byVehicle = new Map();
+    for (const e of exceptions || []) {
+        const ruleId = e.rule && e.rule.id;
+        if (!names.has(ruleId)) continue;
+        const deviceId = e.device && e.device.id;
+        if (deviceIds && !deviceIds.has(deviceId)) continue;
+        const at = Date.parse(e.activeFrom);
+        if (!(at >= week.start && at <= week.end)) continue;
+        const th = coachingThresholds(config, ruleId);
+        if (th.off) continue;
+        const driverId = e.driver && e.driver.id;
+        const none = isNoDriver(driverId);
+        const map = none ? byVehicle : byKey;
+        const k = `${none ? deviceId : driverId}|${ruleId}`;
+        let row = map.get(k);
+        if (!row) { row = { driverId: none ? null : driverId, deviceId: none ? deviceId : null, ruleId, ruleName: names.get(ruleId), warnAt: th.warnAt, escalateAt: th.escalateAt, events: [] }; map.set(k, row); }
+        row.events.push({ id: e.id, at, deviceId });
+    }
+    const finish = (row, noDriver) => {
+        row.events.sort((a, b) => a.at - b.at);
+        row.count = row.events.length;
+        row.level = row.count >= row.escalateAt ? 2 : 1;
+        row.deviceIds = [...new Set(row.events.map(x => x.deviceId))];
+        row.weekKey = week.key || dayKey(week.start);
+        row.key = `${row.weekKey}|${noDriver ? "vehicle:" + row.deviceId : row.driverId}|${row.ruleId}`;
+        return row;
+    };
+    const order = (a, b) => b.level - a.level || b.count - a.count || String(a.ruleName).localeCompare(String(b.ruleName));
+    return {
+        rows: [...byKey.values()].map(r => finish(r, false)).filter(r => r.count >= r.warnAt).sort(order),
+        noDriver: [...byVehicle.values()].map(r => finish(r, true)).filter(r => r.count >= r.warnAt).sort(order)
+    };
+}
+
+/**
+ * Supervisor email(s) for someone in these groups: the list of the most specific group that has
+ * one, else the "*" list. Returns { groupId, emails }.
+ */
+export function supervisorsFor(groupRefs, config, tree) {
+    const lists = ((config && config.coaching) || {}).supervisors || {};
+    const ids = (groupRefs || []).map(g => (typeof g === "string" ? g : g && g.id)).filter(Boolean);
+    const depth = id => { let d = 0, cur = id, guard = 0; while (tree && tree.parentOf.has(cur) && guard++ < 50) { cur = tree.parentOf.get(cur); d++; } return d; };
+    let best = null, bestDepth = -1;
+    for (const gid of Object.keys(lists)) {
+        if (gid === "*") continue;
+        const sub = tree && tree.byId.has(gid) ? tree.descendants(gid) : new Set([gid]);
+        if (ids.some(id => sub.has(id)) && depth(gid) > bestDepth) { best = gid; bestDepth = depth(gid); }
+    }
+    if (best) return { groupId: best, emails: parseEmails(lists[best]) };
+    return { groupId: lists["*"] ? "*" : null, emails: parseEmails(lists["*"]) };
+}
+
+const fmtWhen = t => new Date(t).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const fmtDay = t => new Date(t).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+
+/**
+ * The message for one coaching step. `level` 1 goes to the driver; 2 goes to the driver with the
+ * supervisor(s) copied. Returns { to, cc, subject, body } — plain text, nothing is sent from here.
+ */
+export function coachingEmail({ row, level, week, driverName, driverEmail, supervisorEmails = [], vehicleNameOf = id => id }) {
+    const lv = level || row.level;
+    const times = row.count === 1 ? "1 time" : `${row.count} times`;
+    const lastDay = Math.min(week.end, Date.now());
+    const span = `${fmtDay(week.start)} to ${fmtDay(lastDay)}`;
+    const shown = row.events.slice(0, 10);
+    const lines = shown.map(e => `  - ${fmtWhen(e.at)}, ${vehicleNameOf(e.deviceId)}`);
+    if (row.events.length > shown.length) lines.push(`  - and ${row.events.length - shown.length} more`);
+    const body = [
+        `Hello ${driverName || "driver"},`,
+        "",
+        `This is a coaching notice from your fleet safety program. From ${span}, the rule "${row.ruleName}" was recorded ${times} while you were driving:`,
+        "",
+        ...lines,
+        "",
+        lv >= 2
+            ? `A driver who reaches ${row.escalateAt} of the same event in one week is asked to review them with their supervisor, who is copied on this message.`
+            : `A driver who reaches ${row.warnAt} of the same event in one week receives this notice. At ${row.escalateAt}, the driver's supervisor is included.`,
+        "",
+        "If you believe any of these events were recorded in error, tell your supervisor so they can be reviewed.",
+        "",
+        "This notice is kept as part of the fleet's safety coaching record."
+    ].join("\n");
+    return {
+        to: parseEmails(driverEmail),
+        cc: lv >= 2 ? parseEmails(supervisorEmails) : [],
+        subject: `Safety coaching notice: ${row.ruleName}, ${times} this week`,
+        body
+    };
+}
+
+/** What is stored for one coaching step (one add-in data record each — records are size-limited). */
+export function coachingRecord({ row, level, week, email, driverName, vehicleNames = [], loggedBy = "", mode = "demo", now = Date.now() }) {
+    return {
+        type: "coaching", v: 1, mode,
+        key: row.key, level: level || row.level,
+        weekStart: dayKey(week.start), weekEnd: dayKey(Math.min(week.end, now)),
+        driverId: row.driverId, driverName: driverName || "",
+        ruleId: row.ruleId, ruleName: row.ruleName,
+        count: row.count, warnAt: row.warnAt, escalateAt: row.escalateAt,
+        to: email.to, cc: email.cc, subject: email.subject, body: String(email.body).slice(0, 4000),
+        vehicles: vehicleNames.slice(0, 20),
+        eventIds: row.events.slice(0, 60).map(e => e.id),
+        firstEvent: row.events.length ? new Date(row.events[0].at).toISOString() : null,
+        lastEvent: row.events.length ? new Date(row.events[row.events.length - 1].at).toISOString() : null,
+        loggedAt: new Date(now).toISOString(), loggedBy
+    };
+}
+
+/** Where a queue row stands against the log: { state: "due" | "supervisor-due" | "logged", loggedLevel, records }. */
+export function coachingStatus(row, log) {
+    const records = (log || []).filter(r => r && r.key === row.key);
+    const loggedLevel = records.reduce((a, r) => Math.max(a, Number(r.level) || 0), 0);
+    const state = loggedLevel >= row.level ? "logged" : loggedLevel >= 1 ? "supervisor-due" : "due";
+    return { state, loggedLevel, records };
 }
 
 /* ------------------------------ groups ------------------------------ */

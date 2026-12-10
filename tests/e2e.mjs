@@ -97,14 +97,14 @@ await page.click(".fi-chip--filter .fi-linkbtn");
 await page.click(".fi-tab:has-text('Groups')");
 await page.click(".fi-perf tbody tr:has-text('Oregon division')");
 await page.waitForSelector(".fi-crumb--current:has-text('Oregon')");
-const landedTab = await page.$eval(".fi-tab--on", e => e.textContent);
+const landedTab = await page.$eval(".fi-dash .fi-tab--on", e => e.textContent);
 log("after clicking Oregon division:", landedTab);
 if (!/Vehicles \(15\)/.test(landedTab)) throw new Error("leaf group click should land on its 15 vehicles");
 await page.selectOption(".fi-locpick", "__all");
 await page.click(".fi-tab:has-text('Groups')");
 await page.click(".fi-perf tbody tr:has-text('Oregon division') .fi-minibtn:has-text('Drivers')");
 await page.waitForSelector(".fi-crumb--current:has-text('Oregon')");
-const landedTab2 = await page.$eval(".fi-tab--on", e => e.textContent);
+const landedTab2 = await page.$eval(".fi-dash .fi-tab--on", e => e.textContent);
 log("after 'drivers' link:", landedTab2);
 if (!/Drivers/.test(landedTab2)) throw new Error("drivers link should land on the Drivers tab");
 await page.selectOption(".fi-locpick", "__all");
@@ -253,7 +253,7 @@ await page.click(".fi-outside button");                               // include
 await page.waitForSelector(".fi-perf tbody tr:has-text('Unassigned vehicles')");
 if (!/Vehicles \(60\)/.test(await page.$eval(".fi-tab:has-text('Vehicles')", e => e.textContent))) throw new Error("include-outside should bring the fleet back");
 await page.click(".fi-outside button");                               // leave them out again
-await page.waitForFunction(() => /Vehicles \(24\)/.test(document.querySelector(".fi-tabs").textContent));
+await page.waitForFunction(() => /Vehicles \(24\)/.test(document.querySelector(".fi-dash .fi-tabs").textContent));
 await page.selectOption(reportBy, "gLoc");
 await page.waitForSelector(".fi-crumb--current:has-text('Locations')");
 if (!/Vehicles \(60\)/.test(await page.$eval(".fi-tab:has-text('Vehicles')", e => e.textContent))) throw new Error("Locations covers 75% of the fleet → the rest stay as Unassigned");
@@ -287,7 +287,7 @@ if (cgChildren.length !== 2 || !cgChildren.some(t => /Oregon/.test(t)) || !cgChi
 await page.click(".fi-tab:has-text('Vehicles')");
 const cgVeh = await page.$$eval(".fi-perf tbody tr td:nth-child(2)", tds => [...new Set(tds.map(t => t.textContent))]);
 if (cgVeh.some(g => /Northern California/.test(g))) throw new Error("NorCal vehicles must not appear in SoCal + Oregon");
-if (!/Vehicles \(30\)/.test(await page.$eval(".fi-tab--on", e => e.textContent))) throw new Error("combined group should hold 30 vehicles");
+if (!/Vehicles \(30\)/.test(await page.$eval(".fi-dash .fi-tab--on", e => e.textContent))) throw new Error("combined group should hold 30 vehicles");
 
 /* ---- 9) Date range: applied on demand, keeps the tab, compares with the range before, and going back is instant ---- */
 const d = k => { const x = new Date(); x.setDate(x.getDate() + k); const p = v => String(v).padStart(2, "0"); return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}`; };
@@ -300,7 +300,7 @@ await page.click(".fi-range button:has-text('Apply')");
 await page.waitForFunction(() => document.querySelectorAll(".fi-dash .fi-bar-group").length === 2, null, { timeout: 60000 });
 const sub9 = await page.$eval(".fi-sub", e => e.textContent);
 const kpi9 = await page.$eval(".fi-kpi-title", e => e.textContent);
-const tab9 = await page.$eval(".fi-tab--on", e => e.textContent);
+const tab9 = await page.$eval(".fi-dash .fi-tab--on", e => e.textContent);
 log("date range:", sub9.split("·").slice(0, 2).join("·").trim(), "| kpi:", kpi9, "| tab:", tab9);
 if (!/Custom date range/.test(sub9)) throw new Error("header should say custom date range");
 if (!/SoCal \+ Oregon score — /.test(kpi9) || /week/.test(kpi9)) throw new Error("KPI should be titled with the date range");
@@ -526,7 +526,7 @@ await page.waitForSelector(".fi-dash", { timeout: 60000 });
 const k3 = await page.$eval(".fi-kpi-title", e => e.textContent);
 if (!/^Southern California Division score/.test(k3)) throw new Error("a one-division user should start from their division: " + k3);
 if (await page.$("button:has-text('Settings')")) throw new Error("a restricted user must not get the Settings button");
-const tab3 = await page.$eval(".fi-tab--on", e => e.textContent);
+const tab3 = await page.$eval(".fi-dash .fi-tab--on", e => e.textContent);
 if (!/^Vehicles \(15\)/.test(tab3)) throw new Error("a division without sub-groups should open on its vehicles: " + tab3);
 if (/All groups/.test(await page.$eval(".fi-crumbs", e => e.textContent))) throw new Error("the stand-in top group must not show in the path");
 if ((await page.$eval(".fi-reportby select", e => e.selectedOptions[0].textContent)) !== "Southern California Division") throw new Error("Report by should show the user's division");
@@ -549,7 +549,7 @@ await page.waitForSelector(".fi-dash", { timeout: 60000 });
 const k3b = await page.$eval(".fi-kpi-title", e => e.textContent);
 const rows3b = await page.$$eval(".fi-perf tbody tr", r => r.map(x => x.children[0].textContent));
 if (!/^North Division score/.test(k3b) || rows3b.filter(t => /^North - /.test(t)).length !== 2 || rows3b.some(t => /SoCal/.test(t))) throw new Error("should compare the division's own sub-groups: " + k3b + " / " + rows3b.join(" | "));
-if (!/^Groups \(/.test(await page.$eval(".fi-tab--on", e => e.textContent))) throw new Error("a division with sub-groups should open on Groups");
+if (!/^Groups \(/.test(await page.$eval(".fi-dash .fi-tab--on", e => e.textContent))) throw new Error("a division with sub-groups should open on Groups");
 const score3b = parseInt(await page.$eval(".fi-kpi-value", e => e.textContent), 10);
 if (!(score3b >= 0 && score3b <= 100)) throw new Error("the division should have a score");
 // changing Report by is a personal view choice for this user — nothing is saved
@@ -584,6 +584,147 @@ await page.waitForSelector(".fi-crash", { timeout: 30000 });
 const crash = await page.$eval(".fi-crash", e => e.textContent);
 if (!/could not display this page/.test(crash)) throw new Error("the error message should explain what happened");
 log("drawing error →", crash.slice(0, 48) + "…");
+await page.close();
+
+/* ===================== run 5: coaching (showcase mode — nothing is emailed) ===================== */
+const coachSettings = JSON.parse(JSON.stringify(sharedSettings));
+coachSettings[0].details.config.profiles = [];
+coachSettings[0].details.config.coaching = {
+    enabled: true, warnAt: 3, escalateAt: 5,
+    rules: { RuleSeatbeltId: { warnAt: 10, escalateAt: 20 }, RuleDistracted: { off: true } },
+    supervisors: { gLocSoCal: "socal.supervisor@example.com, socal.lead@example.com" }   // no list for the other divisions
+};
+page = await newPage("", coachSettings);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+await page.click(".fi-viewtabs .fi-tab:has-text('Coaching')");
+await page.waitForSelector(".fi-coach");
+if (!/nothing is emailed/.test(await page.$eval(".fi-coach", e => e.textContent))) throw new Error("the coaching page must say that nothing is emailed");
+// last full week
+const weekOpts = await opt(page, "select[aria-label='Coaching week']");
+if (!/^This week so far/.test(weekOpts[0]) || weekOpts.length < 3) throw new Error("week list should start with the current week: " + weekOpts.join(" | "));
+await page.selectOption("select[aria-label='Coaching week']", { index: 1 });
+const qRows = () => page.$$eval(".fi-coach-queue tbody tr", trs => trs.filter(t => t.children.length > 1).map(t => ({ driver: t.children[0].textContent, division: t.children[1].textContent, rule: t.children[2].textContent, count: Number(t.children[3].textContent), step: t.children[4].textContent, status: t.children[5].textContent })));
+let q5 = await qRows();
+log("coaching queue:", q5.length, "rows |", q5.slice(0, 3).map(r => `${r.driver} ${r.rule} ${r.count} ${r.step}`).join(" ; "));
+if (!q5.length) throw new Error("the mock week should have drivers at a coaching step");
+if (q5.some(r => /Distracted/.test(r.rule))) throw new Error("a rule switched off for coaching must not appear");
+if (q5.some(r => /Seat Belt/.test(r.rule) && r.count < 10)) throw new Error("seat belt uses its own number (10)");
+if (q5.some(r => /Seat Belt/.test(r.rule) && ((r.count >= 20) !== /supervisor/.test(r.step)))) throw new Error("seat belt: supervisor step at 20 and only at 20");
+if (q5.some(r => /Cell phone/.test(r.rule) && (r.count < 3 || ((r.count >= 5) !== /supervisor/.test(r.step))))) throw new Error("other rules use 3 and 5");
+if (q5.some(r => r.status !== "To send")) throw new Error("nothing is logged yet");
+// division filter
+await page.selectOption("select[aria-label='Coaching division']", "gLocSoCal");
+const soCal = await qRows();
+if (!soCal.length || soCal.some(r => r.division !== "Southern California Division")) throw new Error("division filter should keep only that division");
+const clickRow = async pred => {
+    const rowsNow = await qRows();
+    const i = rowsNow.findIndex(pred);
+    if (i < 0) return null;
+    await page.click(`.fi-coach-queue tbody tr >> nth=${i} >> .fi-minibtn`);
+    await page.waitForSelector(".fi-coach-drawer");
+    return rowsNow[i];
+};
+// a) driver warning (below the supervisor number)
+const warnRow = await clickRow(r => r.step === "Driver warning");
+if (!warnRow) throw new Error("expected a driver-warning row in Southern California");
+const fields = () => page.$$eval(".fi-coach-fields tr", trs => Object.fromEntries(trs.map(t => [t.children[0].textContent, t.children[1].textContent])));
+let f5 = await fields();
+if (!/^driver\d+@example\.com$/.test(f5.To) || f5.Cc !== undefined) throw new Error("a driver warning goes to the driver only: " + JSON.stringify(f5));
+if (!f5.Subject.includes(`${warnRow.count} times this week`)) throw new Error("subject should carry the count: " + f5.Subject);
+const body5 = await page.$eval(".fi-coach-body", e => e.textContent);
+if (!body5.includes(`recorded ${warnRow.count} times`) || !/Truck \d{3}/.test(body5)) throw new Error("the message should list the count and the vehicles");
+await page.click("button:has-text('Log as sent (demo)')");
+await page.waitForSelector(".fi-toast:has-text('nothing was emailed')");
+await page.waitForSelector(".fi-coach-drawer button:has-text('Already logged')");
+await page.keyboard.press("Escape");
+await page.click(".fi-coach-drawer button:has-text('Close')");
+// b) supervisor step in a division that has a supervisor list
+const supRow = await clickRow(r => /supervisor/.test(r.step) && r.status === "To send");
+if (!supRow) throw new Error("expected a supervisor-step row in Southern California");
+f5 = await fields();
+if (!/socal\.supervisor@example\.com, socal\.lead@example\.com/.test(f5.Cc || "")) throw new Error("the supervisor step copies the division's supervisors: " + JSON.stringify(f5));
+if (!/who is copied on this message/.test(await page.$eval(".fi-coach-body", e => e.textContent))) throw new Error("the supervisor-step wording should say the supervisor is copied");
+await page.click("button:has-text('Log as sent (demo)')");
+await page.waitForSelector(".fi-coach-drawer button:has-text('Already logged')");
+await page.click(".fi-coach-drawer button:has-text('Close')");
+// c) supervisor step in a division with no supervisor list → only the driver warning can be logged
+await page.selectOption("select[aria-label='Coaching division']", "gLocNorCal");
+const norRow = await clickRow(r => /supervisor/.test(r.step));
+if (!norRow) throw new Error("expected a supervisor-step row in Northern California");
+await page.waitForSelector(".fi-coach-warn:has-text('no supervisor email is set for Northern California division')");
+if ((await fields()).Cc !== undefined) throw new Error("no Cc line without a supervisor list");
+await page.click("button:has-text('Log as sent (demo)')");
+await page.waitForSelector(".fi-coach-drawer button:has-text('Already logged')");
+await page.screenshot({ path: join(here, "shots/12-coaching-preview.png"), fullPage: false });
+await page.click(".fi-coach-drawer button:has-text('Close')");
+const norAfter5 = (await qRows()).find(r => r.driver === norRow.driver && r.rule === norRow.rule);
+if (!/supervisor step to send/.test(norAfter5.status)) throw new Error("the supervisor step should still be open: " + norAfter5.status);
+// the log
+await page.selectOption("select[aria-label='Coaching division']", "");
+const logRows = async () => page.$$eval(".fi-coach-log tbody tr", trs => trs.filter(t => t.children.length > 1).map(t => [...t.children].map(c => c.textContent)));
+let lg = await logRows();
+if (lg.length !== 3) throw new Error("three steps were logged: " + lg.length);
+if (lg.filter(r => r[5] === "Driver + supervisor").length !== 1 || lg.filter(r => r[5] === "Driver warning").length !== 2) throw new Error("log steps: " + lg.map(r => r[5]).join(" | "));
+if (!lg.every(r => r[7] === "tester@example.com" && /Demo/.test(r[8]) && r[1] === lg[0][1])) throw new Error("log should carry who logged it, the week and the demo mark: " + JSON.stringify(lg[0]));
+const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem("mockAddInData")).filter(r => r.details && r.details.type === "coaching").map(r => r.details));
+if (stored.length !== 3 || !stored.every(r => r.mode === "demo" && r.eventIds.length && r.body && r.loggedAt && r.weekStart && r.driverId && r.ruleId)) throw new Error("each step should be its own add-in data record with the full detail");
+log("coaching log:", lg.length, "records |", stored.map(r => `L${r.level} ${r.ruleName} ×${r.count} → ${[...r.to, ...r.cc].join(", ")}`).join(" ; "));
+const kLogged = await page.$$eval(".fi-coach .fi-kpi-value", k => k.map(x => x.textContent));
+if (kLogged[3] !== "2") throw new Error("two rows are fully logged for this week (one still has its supervisor step open): " + kLogged.join(","));
+await page.screenshot({ path: join(here, "shots/11-coaching.png"), fullPage: false });
+const [dl5] = await Promise.all([page.waitForEvent("download"), page.click("button:has-text('Export log (CSV)')")]);
+const csv5 = await readFile(await dl5.path(), "utf8");
+if (csv5.split("\n").length !== 4 || !/Cc \(supervisor\)/.test(csv5) || !/Demo \(not emailed\)/.test(csv5)) throw new Error("the log export should have a line per record");
+log("coaching log export:", dl5.suggestedFilename());
+// survives a reload (read back from the database)
+await page.reload();
+await page.waitForFunction(() => window.__initialized);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+await page.click(".fi-viewtabs .fi-tab:has-text('Coaching')");
+await page.waitForSelector(".fi-coach");
+await page.selectOption("select[aria-label='Coaching week']", { index: 1 });
+if ((await logRows()).length !== 3) throw new Error("the coaching log should be read back after a reload");
+if ((await qRows()).filter(r => /^Logged/.test(r.status)).length !== 2) throw new Error("logged rows should show as logged after a reload");
+// Settings → Coaching: numbers per rule and supervisor emails are editable and saved
+await page.click(".fi-coach button:has-text('Change the numbers or supervisor emails')");
+await page.waitForSelector(".fi-coachset");
+if (await page.$eval(".fi-coachset input[aria-label='Driver warned at for Driver Seat Belt +25 MPH']", e => e.value) !== "10") throw new Error("the per-rule number should be shown");
+if (await page.$eval(".fi-coachset input[aria-label='Coach Distracted Driving 35+']", e => e.checked)) throw new Error("the switched-off rule should be unticked");
+await page.fill(".fi-coachset input[aria-label='Supervisor emails for Northern California division']", "norcal.supervisor@example.com, not-an-address");
+await page.click("button:has-text(\"Save settings\")");
+await page.waitForSelector("text=is not a valid address");
+await page.fill(".fi-coachset input[aria-label='Supervisor emails for Northern California division']", "norcal.supervisor@example.com");
+await page.fill(".fi-coachset input[aria-label='Driver warned at for Driver Seat Belt +25 MPH']", "30");
+await page.fill(".fi-coachset input[aria-label='Supervisor included at for Driver Seat Belt +25 MPH']", "40");
+await page.screenshot({ path: join(here, "shots/13-coaching-settings.png"), fullPage: false });
+await page.click("button:has-text(\"Save settings\")");
+await page.waitForSelector(".fi-coach", { timeout: 60000 });   // back on the page Settings was opened from
+await page.selectOption("select[aria-label='Coaching week']", { index: 1 });
+const q5b = await qRows();
+if (q5b.some(r => /Seat Belt/.test(r.rule) && r.count < 30)) throw new Error("the new seat belt number (30) should apply");
+log("after raising seat belt to 30/40:", q5b.length, "rows (was", q5.length + ")");
+await page.close();
+
+// 5b) the database refuses the record → kept in this browser and said so
+page = await newPage("?noadd=1", coachSettings);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+await page.click(".fi-viewtabs .fi-tab:has-text('Coaching')");
+await page.waitForSelector(".fi-coach");
+await page.selectOption("select[aria-label='Coaching week']", { index: 1 });
+await page.click(".fi-coach-queue tbody tr >> nth=0 >> .fi-minibtn");
+await page.click("button:has-text('Log as sent (demo)')");
+await page.waitForSelector(".fi-toast--warn:has-text('kept in this browser only')");
+log("database refuses the record → kept in this browser, with a warning");
+await page.close();
+
+// 5c) a user limited to one division sees only their own drivers, and can still log
+page = await newPage("?scope=gLocSoCal&filter=root", coachSettings);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+await page.click(".fi-viewtabs .fi-tab:has-text('Coaching')");
+await page.waitForSelector(".fi-coach");
+await page.selectOption("select[aria-label='Coaching week']", { index: 1 });
+if (await page.$(".fi-coach button:has-text('Change the numbers')")) throw new Error("a restricted user must not get the settings link");
+log("restricted user: coaching rows", (await qRows()).length);
 await page.close();
 
 await browser.close();

@@ -4,15 +4,17 @@ import { Banner } from "@geotab/zenith/dist/banner/banner";
 import { Waiting } from "@geotab/zenith/dist/waiting/waiting";
 import { EmptyState } from "@geotab/zenith/dist/emptyState/emptyState";
 import { buildPeriods, buildRangePeriods, aggregate, buildGroupTree, scorableDevices, profileKeyFor, ROOT_GROUP_ID, normalizeConfig } from "./model.js";
-import { loadReferenceData, loadExceptions, loadTrips, loadConfig, saveConfig, loadHidden, saveHidden, dismissException, friendlyError } from "./api.js";
+import { loadReferenceData, loadExceptions, loadTrips, loadConfig, saveConfig, loadHidden, saveHidden, dismissException, friendlyError, loadCoachingLog, addCoachingRecord } from "./api.js";
 import { Dashboard, periodLabel } from "./components/Dashboard.jsx";
 import { Settings } from "./components/Settings.jsx";
+import { Coaching } from "./components/Coaching.jsx";
 
 export default function App({ api, groupFilter, focusNonce }) {
     const [session, setSession] = useState(null);
     const [config, setConfig] = useState(null);
     const [configMeta, setConfigMeta] = useState({ recordId: null, source: "default", serverOk: true });
     const [hidden, setHidden] = useState({ recordId: null, ids: [] });
+    const [coachLog, setCoachLog] = useState([]);   // coaching records, newest first
     const [refData, setRefData] = useState(null);
     const [raw, setRaw] = useState(null);          // { exceptions, trips }
     const [view, setView] = useState("dashboard");
@@ -50,8 +52,9 @@ export default function App({ api, groupFilter, focusNonce }) {
                 const sess = await new Promise(res => api.getSession(s => res(s)));
                 if (cancelled) return;
                 setSession(sess);
-                const [cfg, hid] = await Promise.all([loadConfig(api, sess.database), loadHidden(api, sess.database)]);
+                const [cfg, hid, coach] = await Promise.all([loadConfig(api, sess.database), loadHidden(api, sess.database), loadCoachingLog(api, sess.database)]);
                 if (cancelled) return;
+                setCoachLog(coach);
                 setConfig(cfg.config);
                 setConfigMeta({ recordId: cfg.recordId, source: cfg.source, serverOk: cfg.serverOk });
                 setHidden(hid);
@@ -217,7 +220,23 @@ export default function App({ api, groupFilter, focusNonce }) {
         setConfigMeta(m => ({ ...m, recordId: r.recordId, source: r.persisted }));
     }, [api, config, session, configMeta.recordId, restricted]);
 
-    const openSettings = useCallback(section => { setSaveInfo(null); setSettingsSection(section || null); setView("settings"); }, []);
+    /* ---- coaching: keep a record of a step (showcase mode — nothing is emailed) ---- */
+    const onLogCoaching = useCallback(async record => {
+        if (!session) return;
+        const r = await addCoachingRecord(api, session.database, record);
+        setCoachLog(prev => [r.record, ...prev]);
+        notify(r.persisted === "database"
+            ? "Logged in the coaching record (demo — nothing was emailed)."
+            : `The database did not accept the record (${r.error}); it is kept in this browser only.`, r.persisted === "database" ? "info" : "warn");
+    }, [api, session, notify]);
+
+    // Settings returns to whichever view it was opened from (Scores or Coaching).
+    const [returnView, setReturnView] = useState("dashboard");
+    const openSettings = useCallback(section => {
+        setSaveInfo(null); setSettingsSection(section || null);
+        setReturnView(view === "coaching" ? "coaching" : "dashboard");
+        setView("settings");
+    }, [view]);
 
     /* ---- settings save ---- */
     const onSave = async clean => {
@@ -230,7 +249,7 @@ export default function App({ api, groupFilter, focusNonce }) {
             if (r.persisted === "browser") {
                 setSaveInfo({ type: "warning", text: `Saved in this browser only — the database rejected the write (${r.error}). Users need the AddInData clearance for shared settings.` });
             } else {
-                setView("dashboard");
+                setView(returnView);
             }
         } catch (e) {
             setSaveInfo({ type: "error", text: friendlyError(e) });
@@ -259,8 +278,14 @@ export default function App({ api, groupFilter, focusNonce }) {
                     </div>
                 </div>
                 <div className="fi-actions">
-                    {view === "dashboard" && <Button type="secondary" onClick={() => refresh(true)} disabled={loading || !config || !config.rules.length}>Refresh</Button>}
-                    {view === "dashboard" && !restricted
+                    {view !== "settings" && config && config.rules.length > 0 && (
+                        <div className="fi-tabs fi-viewtabs" role="tablist" aria-label="View">
+                            <button role="tab" aria-selected={view === "dashboard"} className={`fi-tab ${view === "dashboard" ? "fi-tab--on" : ""}`} onClick={() => setView("dashboard")}>Scores</button>
+                            <button role="tab" aria-selected={view === "coaching"} className={`fi-tab ${view === "coaching" ? "fi-tab--on" : ""}`} onClick={() => { setRange(null); setView("coaching"); }}>Coaching</button>
+                        </div>
+                    )}
+                    {view !== "settings" && <Button type="secondary" onClick={() => refresh(true)} disabled={loading || !config || !config.rules.length}>Refresh</Button>}
+                    {view !== "settings" && !restricted
                         ? <Button type="primary" onClick={() => openSettings(null)} disabled={!config || !refData}>Settings</Button>
                         : null}
                 </div>
@@ -281,7 +306,7 @@ export default function App({ api, groupFilter, focusNonce }) {
                 <Settings config={config} rules={refData.rules} devices={refData.devices} groups={refData.groups} tree={refData.tree}
                           onSave={onSave} saving={saving} saveInfo={saveInfo} focusSection={settingsSection}
                           hiddenCount={hidden.ids.length} onClearHidden={onClearHidden}
-                          onCancel={() => { if (config.rules.length) setView("dashboard"); }} />
+                          onCancel={() => { if (config.rules.length) setView(returnView); }} />
             )}
 
             {config && scopedRef && view === "dashboard" && (
@@ -300,6 +325,16 @@ export default function App({ api, groupFilter, focusNonce }) {
                                            nodeId={nodeId} setNodeId={setNodeId} session={session} onDismiss={onDismiss} notify={notify} />
                               </>
                             : null
+            )}
+
+            {config && scopedRef && view === "coaching" && (
+                !data || range
+                    ? (error ? null : <Waiting isLoading description={progress || "Loading events…"} />)
+                    : <>
+                        {loading && <div className="fi-progress">{progress || "Refreshing…"}</div>}
+                        <Coaching config={effConfig} refData={scopedRef} data={data} loadedFrom={periods.length ? periods[0].start : Date.now()} session={session}
+                                  log={coachLog} onLog={onLogCoaching} notify={notify} onOpenSettings={restricted ? null : openSettings} />
+                      </>
             )}
 
             {toast && <div className={`fi-toast ${toast.tone === "warn" ? "fi-toast--warn" : ""}`} role="status">{toast.text}</div>}

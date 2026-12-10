@@ -198,3 +198,28 @@ g:hover > .fi-bar { fill: var(--fi-navy); }
 .fi-crash { margin-top: 12px; padding: 16px 18px; background: var(--fi-bad-bg); border: 1px solid var(--fi-bad); border-radius: 10px; color: var(--fi-ink); max-width: 760px; }
 .fi-crash p { margin: 8px 0 0; font-size: 13px; }
 .fi-crash code { display: block; margin-top: 8px; padding: 8px 10px; background: #fff; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+
+/* coaching */
+.fi-viewtabs { margin-right: 4px; }
+.fi-coach .zen-banner, .fi-coach > div:first-child { margin-bottom: 14px; }
+.fi-coach-status { font-size: 12.5px; }
+.fi-coach-status--due { color: var(--fi-bad); font-weight: 500; }
+.fi-coach-status--part { color: #8a5a00; }
+.fi-coach-status--done { color: var(--fi-ok); }
+.fi-tag--flat { margin-left: 0; }
+.fi-coach-to { font-size: 12px; color: var(--fi-ink-2); word-break: break-all; }
+.fi-coach-nodriver { margin-top: 18px; }
+.fi-coach-nodriver h4, .fi-coach-history h4 { margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--fi-navy); }
+.fi-coach-note { margin: 0 0 10px; padding: 8px 12px; background: #eef6fb; border-radius: 8px; font-size: 12.5px; }
+.fi-coach-warn { margin: 0 0 10px; padding: 8px 12px; background: var(--fi-warn-bg); border-radius: 8px; font-size: 12.5px; color: #5c3d00; }
+.fi-coach-fields { border-collapse: collapse; margin: 0 0 10px; font-size: 13px; }
+.fi-coach-fields th { text-align: left; font-weight: 500; color: var(--fi-ink-2); padding: 3px 14px 3px 0; vertical-align: top; white-space: nowrap; }
+.fi-coach-fields td { padding: 3px 0; }
+.fi-coach-body { margin: 0; padding: 14px 16px; background: var(--fi-surface-2); border: 1px solid var(--fi-line); border-radius: 8px; font-family: inherit; font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.fi-coach-actions { margin: 4px 0 14px; justify-content: flex-start; }
+.fi-coach-history { margin-top: 18px; }
+.fi-coach-history ul { margin: 0; padding-left: 18px; font-size: 12.5px; }
+.fi-coachset-top { display: flex; gap: 22px; flex-wrap: wrap; align-items: center; margin: 8px 0 12px; font-size: 13px; }
+.fi-coachset-top .fi-input--num { width: 70px; margin: 0 4px; }
+.fi-coachset h5 { margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--fi-navy); }
+.fi-coachset-grid { align-items: start; }

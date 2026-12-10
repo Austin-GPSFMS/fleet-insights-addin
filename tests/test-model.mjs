@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+    coachingWeeks, coachingQueue, coachingThresholds, coachingEmail, coachingRecord, coachingStatus, supervisorsFor, parseEmails, isNoDriver, dayKey,
     zeroAtFor, homeGroupId, suggestSeverity, suggestWeights, weightsFromSeverity, profileGroupName, profileGroupSections, SEVERITY_FACTORS,
     profileKeyFor, configForProfile, scoreAt, profilesAt,
     resolveScope, inScope, devicesInScope, shouldIncludeOutside, buildRangePeriods, focusLabel, lastBarLabel,
@@ -596,6 +597,99 @@ test("a user limited to some groups: no company group in the list, nothing loops
     assert.equal(homeGroupId(cfg, full), "gLocations");
     assert.equal(homeGroupId(normalizeConfig({ version: 2, rules }), full), "GroupCompanyId");
     assert.deepEqual(breadcrumb("gSo", full).map(c => c.name), ["Company", "Locations", "Southern California Division"]);
+});
+
+test("coaching: 3 in a week → driver warning, 5 → supervisor included; per rule, per driver, per calendar week", () => {
+    const rules = [
+        { id: "speed", name: "Speeding +80", weight: 50, maxRate: 10 },
+        { id: "belt", name: "Seat belt", weight: 30, maxRate: 25 },
+        { id: "lens", name: "Lens obstruction", weight: 20, maxRate: 10 }
+    ];
+    const base = { version: 2, rules, weekStart: 1 };
+    const cfg = normalizeConfig(base);
+    assert.deepEqual(cfg.coaching, { enabled: true, warnAt: 3, escalateAt: 5, rules: {}, supervisors: {} });   // defaults
+    // settings are cleaned up: whole numbers, supervisor number never below the warning number, unknown rules dropped
+    const custom = normalizeConfig({ ...base, coaching: { warnAt: "4", escalateAt: 2, rules: { belt: { warnAt: 10, escalateAt: 20 }, lens: { off: true }, gone: { warnAt: 1 } },
+        supervisors: { gSo: "boss@example.com; second@example.com, not-an-email", gNo: "  " } } });
+    assert.deepEqual(custom.coaching, { enabled: true, warnAt: 4, escalateAt: 4, rules: { belt: { warnAt: 10, escalateAt: 20 }, lens: { off: true } }, supervisors: { gSo: "boss@example.com, second@example.com" } });
+    assert.deepEqual(coachingThresholds(custom, "speed"), { warnAt: 4, escalateAt: 4, off: false });
+    assert.deepEqual(coachingThresholds(custom, "belt"), { warnAt: 10, escalateAt: 20, off: false });
+    assert.equal(coachingThresholds(custom, "lens").off, true);
+    assert.equal(coachingThresholds(normalizeConfig({ ...base, coaching: { enabled: false } }), "speed").off, true);
+    assert.deepEqual(parseEmails("a@x.com, b@x.com;c@x.com  nope a@x.com"), ["a@x.com", "b@x.com", "c@x.com"]);
+    assert.equal(isNoDriver("UnknownDriverId"), true); assert.equal(isNoDriver("NoDriverId"), true); assert.equal(isNoDriver(undefined), true); assert.equal(isNoDriver("b12"), false);
+
+    // weeks: calendar weeks from Monday, only those fully inside the loaded data, the last one is "so far"
+    const now = new Date(2026, 11, 9, 15, 0, 0);            // Wed Dec 9, 2026
+    const weeks = coachingWeeks(now, 1, new Date(2026, 10, 25).getTime());   // data loaded from Wed Nov 25
+    assert.deepEqual(weeks.map(w => w.key), ["2026-11-30", "2026-12-07"]);  // the week of Nov 23 is only partly loaded → left out
+    assert.equal(weeks[1].partial, true);
+    const last = weeks[0], cur = weeks[1];
+    const at = (d, h) => new Date(2026, 11, d, h).toISOString();
+    const ev = (id, driver, rule, d, h, device = "t123") => ({ id, activeFrom: at(d, h), driver: driver ? { id: driver } : undefined, rule: { id: rule }, device: { id: device } });
+    const exceptions = [
+        // driver A: 3 × speeding in the week of Nov 30, in two trucks → warning
+        ev("e1", "A", "speed", 1, 8), ev("e2", "A", "speed", 2, 9, "t456"), ev("e3", "A", "speed", 4, 10),
+        // driver B: 5 × speeding → supervisor step; plus 2 seat belt → nothing
+        ev("e4", "B", "speed", 1, 8), ev("e5", "B", "speed", 1, 9), ev("e6", "B", "speed", 2, 9), ev("e7", "B", "speed", 3, 9), ev("e8", "B", "speed", 5, 9),
+        ev("e9", "B", "belt", 1, 8), ev("e10", "B", "belt", 2, 8),
+        // driver C: 2 in one week and 2 in the next → never 3 in a week
+        ev("e11", "C", "speed", 5, 8), ev("e12", "C", "speed", 6, 8), ev("e13", "C", "speed", 7, 8), ev("e14", "C", "speed", 8, 8),
+        // nobody identified: 3 × on one truck
+        ev("e15", null, "speed", 1, 8, "t789"), ev("e16", "UnknownDriverId", "speed", 2, 8, "t789"), ev("e17", "NoDriverId", "speed", 3, 8, "t789"),
+        // a rule that is not tracked, and a truck that is not scored
+        ev("e18", "A", "other", 1, 8), ev("e19", "D", "speed", 1, 8, "tracker"), ev("e20", "D", "speed", 1, 9, "tracker"), ev("e21", "D", "speed", 1, 10, "tracker")
+    ];
+    const deviceIds = new Set(["t123", "t456", "t789"]);
+    const q = coachingQueue({ exceptions, week: last, config: cfg, deviceIds });
+    assert.deepEqual(q.rows.map(r => [r.driverId, r.ruleId, r.count, r.level]), [["B", "speed", 5, 2], ["A", "speed", 3, 1]]);
+    assert.equal(q.rows[1].key, "2026-11-30|A|speed");
+    assert.deepEqual(q.rows[1].deviceIds, ["t123", "t456"]);
+    assert.deepEqual(q.rows[1].events.map(e => e.id), ["e1", "e2", "e3"]);                  // oldest first
+    assert.deepEqual(q.noDriver.map(r => [r.deviceId, r.count]), [["t789", 3]]);
+    assert.deepEqual(coachingQueue({ exceptions, week: cur, config: cfg, deviceIds }).rows, []);   // C: 2 this week only
+    // per-rule numbers: speeding stays 3/5, seat belt needs 2 → B now has a seat belt row too; a rule switched off never appears
+    const tuned = normalizeConfig({ ...base, coaching: { rules: { belt: { warnAt: 2, escalateAt: 2 }, speed: { off: true } } } });
+    assert.deepEqual(coachingQueue({ exceptions, week: last, config: tuned, deviceIds }).rows.map(r => [r.driverId, r.ruleId, r.count, r.level]), [["B", "belt", 2, 2]]);
+    assert.deepEqual(coachingQueue({ exceptions, week: last, config: normalizeConfig({ ...base, coaching: { enabled: false } }), deviceIds }).rows, []);
+
+    // supervisors: the most specific group's list, else the "everyone else" list
+    const tree = buildGroupTree([
+        { id: "GroupCompanyId", name: "Company", children: [{ id: "gLoc" }] },
+        { id: "gLoc", name: "Locations", children: [{ id: "gSo" }, { id: "gNo" }] },
+        { id: "gSo", name: "South", children: [{ id: "gSoYard" }] }, { id: "gSoYard", name: "South yard", children: [] }, { id: "gNo", name: "North", children: [] }
+    ]);
+    const sup = normalizeConfig({ ...base, coaching: { supervisors: { gSo: "south@example.com", gSoYard: "yard@example.com, lead@example.com", "*": "safety@example.com" } } });
+    assert.deepEqual(supervisorsFor([{ id: "gSoYard" }], sup, tree), { groupId: "gSoYard", emails: ["yard@example.com", "lead@example.com"] });
+    assert.deepEqual(supervisorsFor([{ id: "gSo" }], sup, tree).emails, ["south@example.com"]);
+    assert.deepEqual(supervisorsFor([{ id: "gNo" }], sup, tree), { groupId: "*", emails: ["safety@example.com"] });
+    assert.deepEqual(supervisorsFor([{ id: "gNo" }], cfg, tree), { groupId: null, emails: [] });
+
+    // the message: driver only at the first step, supervisor copied at the second
+    const names = { t123: "Truck 123", t456: "Truck 456" };
+    const rowA = q.rows[1], rowB = q.rows[0];
+    const m1 = coachingEmail({ row: rowA, week: last, driverName: "Driver One", driverEmail: "driver.one@example.com", supervisorEmails: ["south@example.com"], vehicleNameOf: id => names[id] });
+    assert.deepEqual([m1.to, m1.cc], [["driver.one@example.com"], []]);
+    assert.match(m1.subject, /Speeding \+80, 3 times this week/);
+    assert.match(m1.body, /Hello Driver One,/); assert.match(m1.body, /recorded 3 times/); assert.match(m1.body, /Truck 456/); assert.match(m1.body, /At 5, the driver's supervisor is included/);
+    assert.equal(m1.body.split("\n").filter(l => l.startsWith("  - ")).length, 3);
+    const m2 = coachingEmail({ row: rowB, week: last, driverName: "Driver Two", driverEmail: "not an email", supervisorEmails: ["south@example.com"], vehicleNameOf: id => names[id] });
+    assert.deepEqual([m2.to, m2.cc], [[], ["south@example.com"]]);                       // a user name that is not an address → nobody to write to
+    assert.match(m2.body, /who is copied on this message/);
+    const many = { ...rowB, count: 40, events: Array.from({ length: 40 }, (x, i) => ({ id: "x" + i, at: last.start + i * 3600000, deviceId: "t123" })) };
+    assert.match(coachingEmail({ row: many, week: last, driverName: "D", driverEmail: "d@example.com", vehicleNameOf: id => names[id] }).body, /and 30 more/);
+
+    // the record that is kept, and where a row stands against the log
+    const rec1 = coachingRecord({ row: rowB, level: 1, week: last, email: m1, driverName: "Driver Two", vehicleNames: ["Truck 123"], loggedBy: "manager@example.com", now: new Date(2026, 11, 9, 16).getTime() });
+    assert.deepEqual([rec1.type, rec1.mode, rec1.key, rec1.level, rec1.weekStart, rec1.weekEnd, rec1.count, rec1.warnAt, rec1.escalateAt, rec1.loggedBy],
+        ["coaching", "demo", "2026-11-30|B|speed", 1, "2026-11-30", "2026-12-06", 5, 3, 5, "manager@example.com"]);
+    assert.deepEqual(rec1.eventIds, ["e4", "e5", "e6", "e7", "e8"]);
+    assert.ok(JSON.stringify(coachingRecord({ row: many, week: last, email: coachingEmail({ row: many, week: last, driverName: "D", driverEmail: "d@example.com" }), driverName: "D" })).length < 9000);   // fits one add-in data record
+    assert.equal(coachingStatus(rowB, []).state, "due");
+    assert.deepEqual([coachingStatus(rowB, [rec1]).state, coachingStatus(rowB, [rec1]).loggedLevel], ["supervisor-due", 1]);   // warned at 3, later reached 5
+    assert.equal(coachingStatus(rowB, [rec1, { ...rec1, level: 2 }]).state, "logged");
+    assert.equal(coachingStatus(rowA, [{ ...rec1, key: rowA.key }]).state, "logged");
+    assert.equal(dayKey(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
 });
 
 console.log(`\n${passed} tests passed`);

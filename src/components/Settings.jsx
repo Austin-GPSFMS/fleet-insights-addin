@@ -3,7 +3,7 @@ import { Button } from "@geotab/zenith/dist/button/button";
 import { Banner } from "@geotab/zenith/dist/banner/banner";
 import {
     normalizeConfig, normalizeWeights, weightTotal, suggestMaxRate, suggestRelativeWeight, WEIGHT_SUGGESTIONS, DEVICE_TYPE_LABELS, ROOT_GROUP_ID, isUntrackedSerial,
-    resolveScope, devicesInScope, CUSTOM_PREFIX, SEVERITY_FACTORS, suggestWeights, profileGroupName, profileGroupSections
+    resolveScope, devicesInScope, CUSTOM_PREFIX, SEVERITY_FACTORS, suggestWeights, profileGroupName, profileGroupSections, homeGroupId, parseEmails
 } from "../model.js";
 
 export function Settings({ config, rules, devices = [], groups = [], tree, onSave, onCancel, saving, saveInfo, hiddenCount = 0, onClearHidden, focusSection }) {
@@ -20,7 +20,27 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
     const cgRef = useRef(null);
     useEffect(() => {
         if (focusSection === "custom" && cgRef.current && cgRef.current.scrollIntoView) cgRef.current.scrollIntoView({ block: "start" });
+        if (focusSection === "coaching" && coachRef.current && coachRef.current.scrollIntoView) coachRef.current.scrollIntoView({ block: "start" });
     }, [focusSection]);
+
+    /* ---- coaching: the two numbers (per rule if wanted) and the supervisor emails per division ---- */
+    const coachRef = useRef(null);
+    const coaching = draft.coaching || { enabled: true, warnAt: 3, escalateAt: 5, rules: {}, supervisors: {} };
+    const setCoaching = patch => setDraft({ ...draft, coaching: { ...coaching, ...patch } });
+    const setCoachRule = (id, patch) => {
+        const next = { ...(coaching.rules || {}), [id]: { ...((coaching.rules || {})[id] || {}), ...patch } };
+        for (const k of ["warnAt", "escalateAt"]) if (next[id][k] === "" || next[id][k] == null) delete next[id][k];
+        if (!next[id].off) delete next[id].off;
+        if (!Object.keys(next[id]).length) delete next[id];
+        setCoaching({ rules: next });
+    };
+    const setSupervisor = (gid, value) => setCoaching({ supervisors: { ...(coaching.supervisors || {}), [gid]: value } });
+    const coachDivisions = useMemo(() => {
+        if (!tree) return [];
+        const home = homeGroupId(draft, tree);
+        return (tree.childrenOf.get(home) || []).filter(id => tree.byId.has(id) && !/^Group[A-Za-z]+Id$/.test(id))
+            .map(id => ({ id, name: tree.byId.get(id).name })).sort((a, b) => a.name.localeCompare(b.name));
+    }, [tree, draft.displayGroupId]); // eslint-disable-line react-hooks/exhaustive-deps
     const nameOf = id => (groups.find(g => g.id === id) || {}).name || id;
     const cgCount = g => {
         if (!tree || !g.include.length) return 0;
@@ -151,6 +171,11 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
         if (Math.abs(defTotal - 100) >= 0.01) { setProfileSel(""); setError(`The default weights must total 100% (currently ${Math.round(defTotal * 10) / 10}%). Use "Rebalance to 100%" or adjust them.`); return; }
         if (draft.rules.some(r => !(Number(r.maxRate) > 0))) { setError("Every rule needs a 'zero-score rate' greater than zero."); return; }
         if (volume && !(Number(draft.volumeZeroAt) >= 1)) { setError("The volume-based sensitivity must be 1 or more."); return; }
+        if (!(Number(coaching.warnAt) >= 1) || !(Number(coaching.escalateAt) >= Number(coaching.warnAt))) { setError("Coaching: the driver-warning number must be 1 or more, and the supervisor number must not be lower than it."); return; }
+        for (const [gid, v] of Object.entries(coaching.supervisors || {})) {
+            const typed = String(v || "").split(/[\s,;]+/).filter(Boolean);
+            if (typed.length !== parseEmails(v).length) { setError(`Coaching: one of the supervisor emails for ${gid === "*" ? "all other drivers" : nameOf(gid)} is not a valid address.`); return; }
+        }
         for (const prof of profiles) {
             const list = rulesOf(prof);
             const t = weightTotal(list.map(r => ({ weight: Number(r.weight) || 0 })));
@@ -381,6 +406,56 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
                     )}
                 </section>
             </div>
+
+            <section className="fi-card fi-card--flat fi-coachset" ref={coachRef}>
+                <h4>Coaching <span className="fi-muted">— when a driver is due a warning, and when their supervisor is included</span></h4>
+                <p className="fi-muted fi-small">Counted per driver, per tracked rule, per calendar week. Showcase mode: the Coaching page shows who has reached a step and the message they would get, and keeps a record when a step is logged — nothing is emailed yet.</p>
+                <div className="fi-coachset-top">
+                    <label><input type="checkbox" checked={coaching.enabled !== false} onChange={e => setCoaching({ enabled: e.target.checked })} aria-label="Coaching on" /> Coaching on</label>
+                    <label>Driver warned at <input className="fi-input fi-input--num" type="number" min="1" step="1" value={coaching.warnAt} onChange={e => setCoaching({ warnAt: e.target.value })} aria-label="Driver warned at" /> events in a week</label>
+                    <label>Supervisor included at <input className="fi-input fi-input--num" type="number" min="1" step="1" value={coaching.escalateAt} onChange={e => setCoaching({ escalateAt: e.target.value })} aria-label="Supervisor included at" /></label>
+                </div>
+                <div className="fi-grid-2 fi-coachset-grid">
+                    <div>
+                        <h5>Per rule <span className="fi-muted">— leave blank to use the numbers above</span></h5>
+                        <table className="fi-table fi-table--compact">
+                            <thead><tr><th>Rule</th><th style={{ width: 70, textAlign: "center" }}>Coach</th><th className="fi-right" style={{ width: 120 }}>Driver at</th><th className="fi-right" style={{ width: 120 }}>Supervisor at</th></tr></thead>
+                            <tbody>
+                                {draft.rules.map(r => {
+                                    const o = (coaching.rules || {})[r.id] || {};
+                                    return (
+                                        <tr key={r.id}>
+                                            <td>{r.name}</td>
+                                            <td style={{ textAlign: "center" }}><input type="checkbox" checked={!o.off} onChange={e => setCoachRule(r.id, { off: !e.target.checked })} aria-label={`Coach ${r.name}`} /></td>
+                                            <td className="fi-right"><input className="fi-input fi-input--num" type="number" min="1" step="1" placeholder={String(coaching.warnAt)} value={o.warnAt ?? ""} disabled={!!o.off} onChange={e => setCoachRule(r.id, { warnAt: e.target.value })} aria-label={`Driver warned at for ${r.name}`} /></td>
+                                            <td className="fi-right"><input className="fi-input fi-input--num" type="number" min="1" step="1" placeholder={String(coaching.escalateAt)} value={o.escalateAt ?? ""} disabled={!!o.off} onChange={e => setCoachRule(r.id, { escalateAt: e.target.value })} aria-label={`Supervisor included at for ${r.name}`} /></td>
+                                        </tr>
+                                    );
+                                })}
+                                {draft.rules.length === 0 && <tr><td colSpan={4} className="fi-empty">Pick the rules to track first.</td></tr>}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div>
+                        <h5>Supervisor emails <span className="fi-muted">— one list per division; separate addresses with commas</span></h5>
+                        <table className="fi-table fi-table--compact">
+                            <tbody>
+                                {coachDivisions.map(g => (
+                                    <tr key={g.id}>
+                                        <td style={{ width: "38%" }}>{g.name}</td>
+                                        <td><input className="fi-input" type="text" placeholder="supervisor@example.com" value={(coaching.supervisors || {})[g.id] || ""} onChange={e => setSupervisor(g.id, e.target.value)} aria-label={`Supervisor emails for ${g.name}`} /></td>
+                                    </tr>
+                                ))}
+                                <tr>
+                                    <td style={{ width: "38%" }}>All other drivers</td>
+                                    <td><input className="fi-input" type="text" placeholder="supervisor@example.com" value={(coaching.supervisors || {})["*"] || ""} onChange={e => setSupervisor("*", e.target.value)} aria-label="Supervisor emails for all other drivers" /></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <p className="fi-muted fi-small">The divisions are the sub-groups of the Report-by group. A driver's supervisor is their division's list; drivers in none of them use “All other drivers”.</p>
+                    </div>
+                </div>
+            </section>
 
             <section className="fi-card fi-card--flat fi-cg" ref={cgRef}>
                 <h4>Combined groups <span className="fi-muted">— report several groups as one, or one group minus another</span></h4>
