@@ -193,13 +193,53 @@ await page.waitForSelector(".fi-drawer", { state: "detached" });
 // 5) Drivers tab (root scope) + exports: Excel download, PDF popup, CSV download.
 await page.click(".fi-crumb--reset");
 await page.waitForSelector(".fi-crumb--current:has-text('Locations')");
-// Group export: Summary + one sheet per location (vehicles then drivers) + Scoring model
+// Group export: Summary + one sheet per location (one row per vehicle, with its driver) + Scoring model
 await page.click(".fi-tab:has-text('Groups')");
 await page.click("text=Export ▾");
 const [gx] = await Promise.all([page.waitForEvent("download"), page.click("text=Excel scorecard")]);
 const gxPath = join(here, "shots", "groups-" + gx.suggestedFilename());
 await gx.saveAs(gxPath);
 log("group excel:", gx.suggestedFilename());
+{
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(gxPath);
+    const locSheets = wb.worksheets.filter(w => !["Summary", "Scoring model"].includes(w.name));
+    if (locSheets.length < 3) throw new Error("expected a sheet per location, got " + wb.worksheets.map(w => w.name).join(", "));
+    let unknown = 0, named = 0, vehicles = 0, truck60 = null;
+    for (const ws of locSheets) {
+        let headerRow = 0;
+        ws.eachRow((row, n) => {
+            const first = String(row.getCell(1).value == null ? "" : row.getCell(1).value);
+            if (/^(Drivers|Vehicles) —/.test(first)) throw new Error(`${ws.name}: the separate "${first}" table should be gone`);
+            if (first === "Vehicle") {
+                if (headerRow) throw new Error(`${ws.name}: more than one table on the sheet`);
+                headerRow = n;
+                const h = [1, 2, 3, 4, 5].map(i => row.getCell(i).value);
+                if (h[1] !== "Driver" || h[2] !== "Group" || h[3] !== "Score" || h[4] !== "Risk") throw new Error(`${ws.name}: unexpected columns ${h.join(" | ")}`);
+            } else if (headerRow && n > headerRow && first && first !== "No rows.") {
+                vehicles++;
+                const drv = String(row.getCell(2).value || "");
+                if (!drv) throw new Error(`${ws.name}: ${first} has an empty Driver cell`);
+                if (drv === "Unknown") unknown++; else named++;
+                if (first === "Truck 060") truck60 = drv;
+            }
+        });
+        if (!headerRow) throw new Error(`${ws.name}: no vehicle table`);
+    }
+    log("group sheets:", locSheets.map(w => w.name).join(", "), "| vehicles:", vehicles, "| with a driver:", named, "| Unknown:", unknown);
+    if (truck60 !== "Unknown") throw new Error("Truck 060 never has an identified driver, so it should read Unknown: " + truck60);
+    if (named < 30) throw new Error("most vehicles should name their driver");
+}
+// the PDF version: one page per location, one table on it
+await page.click("text=Export ▾");
+const [gpop] = await Promise.all([page.waitForEvent("popup"), page.click("text=PDF scorecard")]);
+await gpop.waitForLoadState("domcontentloaded");
+const gsec = await gpop.$$eval(".section", s => s.map(x => ({ tables: x.querySelectorAll("table").length, head: [...x.querySelectorAll("thead th")].slice(0, 3).map(t => t.textContent), cells: [...x.querySelectorAll("tbody tr")].map(r => [...r.querySelectorAll("td")].slice(0, 2).map(t => t.textContent)) })));
+if (!gsec.length || gsec.some(s => s.tables !== 1 || s.head.join("|") !== "Vehicle|Driver|Group")) throw new Error("each location page should hold one Vehicle | Driver | Group table: " + JSON.stringify(gsec.map(s => [s.tables, s.head])));
+if (!gsec.some(s => s.cells.some(c => c[0] === "Truck 060" && c[1] === "Unknown"))) throw new Error("the PDF should show Unknown for Truck 060");
+log("group pdf:", gsec.length, "location pages, one table each");
+await gpop.close();
 await page.click(".fi-tab:has-text('Drivers')");
 const drvRows = await page.$$eval(".fi-perf tbody tr", r => r.length);
 log("driver rows:", drvRows);
@@ -725,6 +765,76 @@ await page.waitForSelector(".fi-coach");
 await page.selectOption("select[aria-label='Coaching week']", { index: 1 });
 if (await page.$(".fi-coach button:has-text('Change the numbers')")) throw new Error("a restricted user must not get the settings link");
 log("restricted user: coaching rows", (await qRows()).length);
+await page.close();
+
+/* ===================== run 6: administrators — who can open Settings ===================== */
+const cfgOf = pg => pg.evaluate(() => JSON.parse(sessionStorage.getItem("mockAddInData")).find(r => r.details && r.details.type === "config").details.config);
+const withAdmins = list => sharedSettings.map(r => ({ ...r, details: { ...r.details, config: { ...r.details.config, admins: list } } }));
+
+// 6a) nobody listed → as before; adding one person also keeps whoever is doing the adding
+page = await newPage("", sharedSettings);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+await page.click("button:has-text('Settings')");
+await page.waitForSelector(".fi-admins");
+if (!/Nobody is listed/.test(await page.$eval(".fi-admins", e => e.textContent))) throw new Error("an empty administrators list should say so");
+const adminBox = ".fi-admins input[aria-label='Administrator user name']";
+await page.fill(adminBox, "  Manager.One@Example.com ");
+await page.click(".fi-admins button:has-text('Add administrator')");
+await page.fill(adminBox, "nobody.here@example.com");
+await page.press(adminBox, "Enter");
+await page.waitForSelector(".fi-admins-warn");
+const adminRows = () => page.$$eval(".fi-admins-list tbody tr", r => r.map(x => x.querySelector("td").textContent));
+log("administrators:", (await adminRows()).join(" ; "));
+const rows6 = await adminRows();
+if (rows6.length !== 3 || !/^tester@example\.comyou/.test(rows6[0]) || !/^manager\.one@example\.com$/.test(rows6[1])) throw new Error("the person adding should be kept on the list, names lower-cased: " + rows6.join(" ; "));
+if (!/no MyGeotab user/.test(rows6[2])) throw new Error("a name that matches no user should be flagged");
+await page.click(".fi-admins-list button[aria-label='Remove nobody.here@example.com']");
+if (await page.$(".fi-admins-list button[aria-label='Remove tester@example.com']")) throw new Error("you cannot remove yourself while others are listed");
+await page.click("button:has-text(\"Save settings\")");
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+const saved6 = await cfgOf(page);
+if (JSON.stringify(saved6.admins) !== JSON.stringify(["tester@example.com", "manager.one@example.com"])) throw new Error("saved administrators: " + JSON.stringify(saved6.admins));
+if (!(await page.$("button:has-text('Settings')"))) throw new Error("a listed administrator keeps the Settings button");
+log("administrators saved:", saved6.admins.join(", "));
+await page.close();
+
+// 6b) a full-access user who is not on the list: no Settings, Report by is a personal view
+const adminSeed = withAdmins(["manager.one@example.com", "manager.two@example.com"]);
+page = await newPage("?user=full.access%40example.com", adminSeed);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+if (await page.$("button:has-text('Settings')")) throw new Error("a user who is not listed must not get the Settings button");
+if (!/^Groups/.test(await page.$eval(".fi-dash .fi-tab--on", e => e.textContent))) throw new Error("an unlisted full-access user still sees the locations");
+await page.selectOption(".fi-reportby select", "");
+await page.waitForSelector(".fi-toast:has-text('for your view only')");
+if (await page.evaluate(() => window.__mock.settingsWrites) !== 0) throw new Error("an unlisted user must not write shared settings");
+await page.click(".fi-viewtabs .fi-tab:has-text('Coaching')");
+await page.waitForSelector(".fi-coach");
+if (await page.$(".fi-coach button:has-text('Change the numbers')")) throw new Error("an unlisted user must not get the coaching settings link");
+log("not listed (full access): no Settings, changes stay personal");
+await page.close();
+
+// 6c) a listed user, whatever the capitals in their sign-in name
+page = await newPage("?user=Manager.One%40Example.com", adminSeed);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+if (!(await page.$("button:has-text('Settings')"))) throw new Error("a listed user should get Settings");
+await page.close();
+
+// 6d) a listed user who only sees one division: gets Settings, and saving leaves the company-wide parts alone
+page = await newPage("?user=manager.two%40example.com&scope=gLocSoCal&filter=root", adminSeed);
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+await page.click("button:has-text('Settings')");
+await page.waitForSelector(".fi-admins");
+if (!/only part of the company/.test(await page.$eval(".fi-settings, .fi-page-host", e => e.textContent))) throw new Error("a division-limited administrator should be told what is kept");
+await page.click("button:has-text(\"Save settings\")");
+await page.waitForSelector(".fi-dash", { timeout: 60000 });
+const saved6d = await cfgOf(page);
+const before6d = adminSeed[0].details.config;
+if (saved6d.displayGroupId !== "gLoc") throw new Error("the Report-by group must survive a save by a division-limited administrator: " + saved6d.displayGroupId);
+if (JSON.stringify(saved6d.customGroups.map(g => [g.id, g.include, g.exclude])) !== JSON.stringify(before6d.customGroups.map(g => [g.id, g.include, g.exclude]))) throw new Error("combined groups changed: " + JSON.stringify(saved6d.customGroups));
+if (saved6d.profiles.length !== 1 || saved6d.profiles[0].groupId !== "gLocNorCal") throw new Error("division weights changed: " + JSON.stringify(saved6d.profiles));
+if (JSON.stringify(saved6d.admins) !== JSON.stringify(["manager.one@example.com", "manager.two@example.com"])) throw new Error("administrators changed: " + JSON.stringify(saved6d.admins));
+if (!/^Southern California Division score/.test(await page.$eval(".fi-kpi-title", e => e.textContent))) throw new Error("the division-limited administrator should still start from their division");
+log("listed + limited to one division: Settings opens, company-wide settings untouched after Save");
 await page.close();
 
 await browser.close();

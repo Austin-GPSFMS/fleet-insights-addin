@@ -3,7 +3,8 @@ import { Button } from "@geotab/zenith/dist/button/button";
 import {
     sumSeries, summarize, scoreSeries, ruleBreakdown, groupRollup, median,
     resolveScope, inScope, devicesInScope, shouldIncludeOutside, focusLabel, lastBarLabel, CUSTOM_PREFIX, profilesAt, DEFAULT_PROFILE, profileGroupName,
-    fmtScore, fmtDelta, fmtDistance, fmtRate, rateUnitLabel, scoreUnitLabel, bandFor, displayGroupLabel, homeGroupId, ROOT_GROUP_ID
+    fmtScore, fmtDelta, fmtDistance, fmtRate, rateUnitLabel, scoreUnitLabel, bandFor, displayGroupLabel, homeGroupId, ROOT_GROUP_ID,
+    driversByVehicle, driverNamesText
 } from "../model.js";
 import { driverLabel } from "../api.js";
 import { exportScorecardExcel, exportScorecardPdf } from "../export.js";
@@ -88,10 +89,13 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
         const row = groupRows.find(r => r.kind === "unassigned");
         return row ? new Set(row.deviceIds) : new Set();
     }, [groupRows]);
+    // Who drove each vehicle in the period on screen (for the Driver column of the exports).
+    const vehicleDrivers = useMemo(() => driversByVehicle({ trips: data.trips, exceptions: data.exceptions, start: focus.start, end: focus.end }), [data, focus]);
     const buildVehicleRows = useCallback(devs => devs.map(d => {
         const s = data.byDevice.get(d.id);
-        return { id: d.id, name: d.name || d.serialNumber || d.id, group: groupNameOf.get(d.id) || "", second: "", kind: "vehicle", series: s, ...summarize(s, config, focusIdx) };
-    }), [data, config, groupNameOf, focusIdx]);
+        const drivers = driverNamesText(vehicleDrivers.get(d.id), id => { const u = refData.driversById.get(id); return u ? driverLabel(u) : null; });
+        return { id: d.id, name: d.name || d.serialNumber || d.id, group: groupNameOf.get(d.id) || "", second: drivers, kind: "vehicle", series: s, ...summarize(s, config, focusIdx) };
+    }), [data, config, groupNameOf, focusIdx, vehicleDrivers, refData]);
     const vehicleRows = useMemo(() => buildVehicleRows(unassignedOnly ? scopeDevices.filter(d => unassignedIds.has(d.id)) : scopeDevices),
         [buildVehicleRows, scopeDevices, unassignedOnly, unassignedIds]);
 
@@ -208,7 +212,8 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
     };
 
     const rangeText = `${new Date(focus.start).toLocaleDateString()} – ${new Date(focus.end).toLocaleDateString()}${focus.partial ? ` (${focusText})` : ""}`;
-    // When exporting the group comparison, add one sheet / page per group with its vehicles and drivers.
+    // When exporting the group comparison, add one sheet / page per group: one row per vehicle, with
+    // a Driver column (who drove it in the period, or "Unknown").
     const exportSections = () => {
         if (tab !== "groups") return [];
         return groupRows.map(g => {
@@ -216,11 +221,9 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
             const devs = g.kind === "unassigned"
                 ? scopeDevices.filter(d => unassignedIds.has(d.id))
                 : devicesInScope(sc, g.kind === "custom" ? refData.devices : scopeDevices);
-            const ids = new Set(devs.map(d => d.id));
             return {
                 title: g.name,
-                vehicles: { rows: buildVehicleRows(devs), subjectLabel: "Vehicle", groupLabel: "Group", secondLabel: null },
-                drivers: { rows: buildDriverRows(ids, sc, false), subjectLabel: "Driver", groupLabel: "Group", secondLabel: "Current Vehicle" }
+                vehicles: { rows: buildVehicleRows(devs), subjectLabel: "Vehicle", groupLabel: "Group", secondLabel: "Driver", secondFirst: true }
             };
         });
     };
@@ -230,7 +233,8 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
         scopeName, rangeText,
         subjectLabel: tab === "groups" ? "Group" : tab === "vehicles" ? "Vehicle" : "Driver",
         groupLabel: tab === "groups" ? null : "Group",
-        secondLabel: tab === "drivers" ? "Current Vehicle" : null
+        secondLabel: tab === "drivers" ? "Current Vehicle" : tab === "vehicles" ? "Driver" : null,
+        secondFirst: tab === "vehicles"
     });
     const doExport = async kind => {
         try {

@@ -6,7 +6,7 @@ import {
     resolveScope, devicesInScope, CUSTOM_PREFIX, SEVERITY_FACTORS, suggestWeights, profileGroupName, profileGroupSections, homeGroupId, parseEmails
 } from "../model.js";
 
-export function Settings({ config, rules, devices = [], groups = [], tree, onSave, onCancel, saving, saveInfo, hiddenCount = 0, onClearHidden, focusSection }) {
+export function Settings({ config, rules, devices = [], groups = [], tree, onSave, onCancel, saving, saveInfo, hiddenCount = 0, onClearHidden, focusSection, currentUser = "", knownUsers = null }) {
     const [draft, setDraft] = useState(() => JSON.parse(JSON.stringify(config)));
     const [query, setQuery] = useState("");
     const [error, setError] = useState(null);
@@ -22,6 +22,25 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
         if (focusSection === "custom" && cgRef.current && cgRef.current.scrollIntoView) cgRef.current.scrollIntoView({ block: "start" });
         if (focusSection === "coaching" && coachRef.current && coachRef.current.scrollIntoView) coachRef.current.scrollIntoView({ block: "start" });
     }, [focusSection]);
+
+    /* ---- administrators: who may open Settings ---- */
+    const me = String(currentUser || "").trim().toLowerCase();
+    const admins = draft.admins || [];
+    const [adminInput, setAdminInput] = useState("");
+    const addAdmin = () => {
+        const name = adminInput.trim().toLowerCase();
+        if (!name) return;
+        // Whoever sets the list up stays on it, so the list can never lock out the person editing it.
+        const next = [...new Set([...(admins.length || !me ? admins : [me]), ...(me && !admins.includes(me) ? [me] : []), name])];
+        setDraft({ ...draft, admins: next });
+        setAdminInput("");
+    };
+    const removeAdmin = name => {
+        const next = admins.filter(a => a !== name);
+        // Only yourself left → the list is empty again (back to "anyone who can see the whole company").
+        setDraft({ ...draft, admins: next.length === 1 && next[0] === me ? [] : next });
+    };
+    const unknownAdmins = knownUsers && knownUsers.length ? admins.filter(a => !knownUsers.includes(a)) : [];
 
     /* ---- coaching: the two numbers (per rule if wanted) and the supervisor emails per division ---- */
     const coachRef = useRef(null);
@@ -183,7 +202,9 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
             if (list.some(r => !(Number(r.maxRate) > 0))) { setProfileSel(prof.id); setError(`Every rule in the weights for ${profileName(prof.groupId)} needs a 'zero-score rate' greater than zero.`); return; }
         }
         setError(null);
-        onSave(normalizeConfig({ ...draft, customGroups: withCgCommitted(draft.customGroups || []), version: 2 }));
+        // Never save a list that leaves out the person saving it.
+        const adminList = admins.length && me && !admins.includes(me) ? [me, ...admins] : admins;
+        onSave(normalizeConfig({ ...draft, admins: adminList, customGroups: withCgCommitted(draft.customGroups || []), version: 2 }));
     };
 
     return (
@@ -369,6 +390,7 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
                             <span>Group shown next to each driver / vehicle</span>
                             <select className="fi-input" value={draft.displayGroupId || ""} onChange={e => setDraft({ ...draft, displayGroupId: e.target.value || null })}>
                                 <option value="">All of the asset's groups</option>
+                                {draft.displayGroupId && !parentGroups.some(g => g.id === draft.displayGroupId) && <option value={draft.displayGroupId}>{tree && tree.byId.get(draft.displayGroupId) ? tree.byId.get(draft.displayGroupId).name : "A group outside your access"} (kept as it is)</option>}
                                 {parentGroups.map(g => <option key={g.id} value={g.id}>{g.path} → its sub-groups</option>)}
                             </select>
                         </label>
@@ -406,6 +428,38 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
                     )}
                 </section>
             </div>
+
+            {tree && tree.restricted && (
+                <Banner type="info">You can see only part of the company. Settings that point at groups outside your access — the Report-by group, weights or combined groups for other divisions — are kept as they are when you save.</Banner>
+            )}
+
+            <section className="fi-card fi-card--flat fi-admins">
+                <h4>Administrators <span className="fi-muted">— who can open Settings</span></h4>
+                {admins.length === 0
+                    ? <p className="fi-muted fi-small">Nobody is listed, so anyone who can see the whole company can change these settings. Add a user to limit Settings to the people on the list — you are added automatically so you keep access.</p>
+                    : <p className="fi-muted fi-small">Only the people listed here see the Settings button and can change scoring, coaching and groups. Everyone else can still view scores, coaching and exports.</p>}
+                {admins.length > 0 && (
+                    <table className="fi-table fi-table--compact fi-admins-list">
+                        <tbody>
+                            {admins.map(a => (
+                                <tr key={a}>
+                                    <td>{a}{a === me ? <span className="fi-tag">you</span> : null}{unknownAdmins.includes(a) ? <span className="fi-admins-warn"> — no MyGeotab user with this name was found</span> : null}</td>
+                                    <td className="fi-right" style={{ width: 210 }}>{a === me && admins.length > 1
+                                        ? <span className="fi-muted fi-small">kept while others are listed</span>
+                                        : <button className="fi-linkbtn" onClick={() => removeAdmin(a)} aria-label={`Remove ${a}`}>Remove</button>}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                )}
+                <div className="fi-admins-add">
+                    <input className="fi-input" type="text" placeholder="MyGeotab user name, e.g. name@example.com" value={adminInput} onChange={e => setAdminInput(e.target.value)}
+                           onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addAdmin(); } }} aria-label="Administrator user name" list="fi-known-users" />
+                    <datalist id="fi-known-users">{(knownUsers || []).filter(u => !admins.includes(u)).slice(0, 500).map(u => <option key={u} value={u} />)}</datalist>
+                    <Button type="secondary" onClick={addAdmin} disabled={!adminInput.trim()}>Add administrator</Button>
+                </div>
+                <p className="fi-muted fi-small">Use the name the person signs in to MyGeotab with. This controls what the add-in shows; it is not a MyGeotab security setting.</p>
+            </section>
 
             <section className="fi-card fi-card--flat fi-coachset" ref={coachRef}>
                 <h4>Coaching <span className="fi-muted">— when a driver is due a warning, and when their supervisor is included</span></h4>

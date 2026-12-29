@@ -223,3 +223,9 @@ g:hover > .fi-bar { fill: var(--fi-navy); }
 .fi-coachset-top .fi-input--num { width: 70px; margin: 0 4px; }
 .fi-coachset h5 { margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--fi-navy); }
 .fi-coachset-grid { align-items: start; }
+
+/* administrators */
+.fi-admins-list { max-width: 720px; margin-bottom: 8px; }
+.fi-admins-add { display: flex; gap: 8px; align-items: center; max-width: 720px; margin: 6px 0; }
+.fi-admins-add .fi-input { flex: 1; }
+.fi-admins-warn { color: #8a5a00; font-size: 12px; }

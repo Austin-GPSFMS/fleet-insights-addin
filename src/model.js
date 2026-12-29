@@ -46,8 +46,18 @@ export const DEFAULT_CONFIG = Object.freeze({
     // warning; at `escalateAt` their supervisor is included. `rules[ruleId]` may override the two
     // numbers or switch a rule off; `supervisors[groupId]` holds that group's supervisor email(s),
     // with "*" as the list for drivers in no listed group.
-    coaching: { enabled: true, warnAt: 3, escalateAt: 5, rules: {}, supervisors: {} }
+    coaching: { enabled: true, warnAt: 3, escalateAt: 5, rules: {}, supervisors: {} },
+    // MyGeotab user names (lower case) allowed to open Settings. Empty = anyone who can see the
+    // whole company, as before. Once it has entries, only the people listed can.
+    admins: []
 });
+
+/** May this user change the shared settings? `restricted` = they cannot see the whole company. */
+export function canConfigure(config, userName, restricted) {
+    const admins = (config && config.admins) || [];
+    if (!admins.length) return !restricted;
+    return admins.includes(String(userName || "").trim().toLowerCase());
+}
 
 /** Geotab system groups have fixed ids like GroupCompanyId / GroupVehicleId / GroupAssetTypeId. */
 export function isSystemGroupId(id) {
@@ -296,6 +306,7 @@ export function normalizeConfig(raw) {
         : [];
     c.includeOutside = c.includeOutside === true ? true : c.includeOutside === false ? false : null;
     c.coaching = normalizeCoaching(c.coaching, c.rules);
+    c.admins = [...new Set((Array.isArray(c.admins) ? c.admins : []).map(x => String(x == null ? "" : x).trim().toLowerCase()).filter(Boolean))];
     c.scoreMode = c.scoreMode === "volume" ? "volume" : "capped";
     c.volumeZeroAt = Math.max(0.1, num(c.volumeZeroAt, DEFAULT_CONFIG.volumeZeroAt));
     // Profiles always carry exactly the tracked rules; missing entries inherit the default weight.
@@ -548,7 +559,7 @@ export function profileGroupName(groupId, config, tree) {
         return cg ? cg.name : "Combined group";
     }
     const g = tree && tree.byId.get(id);
-    return g ? g.name : id;
+    return g ? g.name : (tree && tree.restricted ? "A group outside your access" : id);
 }
 
 /** Parts of a series (per weight profile) that have distance in period i: [{ key, counts, km }]. */
@@ -857,6 +868,41 @@ export function ruleBreakdown(series, config, idx) {
             total: series.counts.reduce((a, cc) => a + (cc[r.id] || 0), 0)
         };
     }).sort((a, b) => b.impact - a.impact || b.current - a.current);
+}
+
+/* ------------------------------ who drove a vehicle ------------------------------ */
+
+/**
+ * The identified drivers of each vehicle between `start` and `end`, from its trips (and, failing
+ * that, its events): Map(deviceId → [driverId, …]), the one who drove furthest first. A vehicle
+ * with no identified driver in that time is simply not in the map.
+ */
+export function driversByVehicle({ trips, exceptions, start, end }) {
+    const km = new Map();   // deviceId → Map(driverId → km)
+    const add = (deviceId, driverId, d) => {
+        if (!deviceId || isNoDriver(driverId)) return;
+        let m = km.get(deviceId);
+        if (!m) { m = new Map(); km.set(deviceId, m); }
+        m.set(driverId, (m.get(driverId) || 0) + d);
+    };
+    for (const t of trips || []) {
+        const at = Date.parse(t.start);
+        if (at >= start && at <= end) add(t.device && t.device.id, t.driver && t.driver.id, Number(t.distance) || 0);
+    }
+    for (const e of exceptions || []) {
+        const at = Date.parse(e.activeFrom);
+        if (at >= start && at <= end) add(e.device && e.device.id, e.driver && e.driver.id, 0);
+    }
+    const out = new Map();
+    for (const [deviceId, m] of km) out.set(deviceId, [...m.entries()].sort((a, b) => b[1] - a[1]).map(x => x[0]));
+    return out;
+}
+
+/** "Name A, Name B +2 more", or "Unknown" when nobody was identified. */
+export function driverNamesText(driverIds, nameOf, max = 2) {
+    const names = [...new Set((driverIds || []).map(nameOf).filter(Boolean))];
+    if (!names.length) return "Unknown";
+    return names.length > max ? `${names.slice(0, max).join(", ")} +${names.length - max} more` : names.join(", ");
 }
 
 /* ------------------------------ coaching ------------------------------ */

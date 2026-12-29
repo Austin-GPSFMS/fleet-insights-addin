@@ -329,3 +329,9 @@ export async function addCoachingRecord(api, database, record) {
         return { record: { ...record, local: true }, persisted: "browser", error: friendlyError(e) };
     }
 }
+
+/** Lower-cased user names of every user this session can see (for checking the administrators list). */
+export async function loadUserNames(api) {
+    const users = await getWithSelector(api, "User", {}, ["id", "name"]);
+    return [...new Set((users || []).map(u => String((u && u.name) || "").trim().toLowerCase()).filter(Boolean))];
+}

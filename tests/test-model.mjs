@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+    driversByVehicle, driverNamesText, canConfigure,
     coachingWeeks, coachingQueue, coachingThresholds, coachingEmail, coachingRecord, coachingStatus, supervisorsFor, parseEmails, isNoDriver, dayKey,
     zeroAtFor, homeGroupId, suggestSeverity, suggestWeights, weightsFromSeverity, profileGroupName, profileGroupSections, SEVERITY_FACTORS,
     profileKeyFor, configForProfile, scoreAt, profilesAt,
@@ -473,7 +474,7 @@ test("weights for a group: the most specific group wins; combined groups can hav
     assert.equal(profileKeyFor([{ id: "gCivil" }], cfg2, tree), "civil");
     assert.equal(profileKeyFor([{ id: "gFleet" }], cfg2, tree), "cf");
     // The list offered in Settings mirrors the dashboard's locations, not the whole tree
-    const ilbGroups = [
+    const sampleGroups = [
         { id: "GroupCompanyId", name: "Company Group", children: [{ id: "gAll" }, { id: "GroupVehicleId" }] },
         { id: "GroupVehicleId", name: "Vehicle", children: [] },
         { id: "gAll", name: "ALL ASSETS", children: [{ id: "gLoc" }, { id: "gTypes" }] },
@@ -482,23 +483,23 @@ test("weights for a group: the most specific group wins; combined groups can hav
         { id: "gId", name: "Idaho division", children: [] },
         ...groups.filter(g => !["GroupCompanyId", "gLoc"].includes(g.id))
     ];
-    const ilbTree = buildGroupTree(ilbGroups);
+    const sampleTree = buildGroupTree(sampleGroups);
     const flat = secs => secs.map(x => `${x.label}: ${x.items.map(i => i.label).join(", ")}`);
     // anchored on Locations: the divisions, then the level above, then combined groups
-    assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules, customGroups, displayGroupId: "gLoc" }), ilbTree)), [
+    assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules, customGroups, displayGroupId: "gLoc" }), sampleTree)), [
         "Locations: Idaho division, Northern California division, Southern California Division",
         "ALL ASSETS: Locations, Vehicle Types",
         "Combined groups: Civil + Fleet"
     ]);
     // anchored on one division: its sub-groups first, the divisions still listed
-    assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules, displayGroupId: "gSo" }), ilbTree)), [
+    assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules, displayGroupId: "gSo" }), sampleTree)), [
         "Southern California Division: Civil Underground, Electric, Fleet Shop",
         "Locations: Idaho division, Northern California division, Southern California Division"
     ]);
     // groups that already have their own weights drop out; no anchor → the top-level groups, no system groups
-    assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules, displayGroupId: "gLoc", profiles: [{ id: "n", groupId: "gNor", rules }] }), ilbTree))[0],
+    assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules, displayGroupId: "gLoc", profiles: [{ id: "n", groupId: "gNor", rules }] }), sampleTree))[0],
         "Locations: Idaho division, Southern California Division");
-    assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules }), ilbTree)), ["Groups: ALL ASSETS"]);
+    assert.deepEqual(flat(profileGroupSections(normalizeConfig({ version: 2, rules }), sampleTree)), ["Groups: ALL ASSETS"]);
     assert.equal(profileGroupName("custom:cf", cfg, tree), "Civil + Fleet");
     assert.equal(profileGroupName("gElec", cfg, tree), "Electric");
 });
@@ -690,6 +691,45 @@ test("coaching: 3 in a week → driver warning, 5 → supervisor included; per r
     assert.equal(coachingStatus(rowB, [rec1, { ...rec1, level: 2 }]).state, "logged");
     assert.equal(coachingStatus(rowA, [{ ...rec1, key: rowA.key }]).state, "logged");
     assert.equal(dayKey(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
+});
+
+test("who drove a vehicle: identified drivers by distance, otherwise Unknown", () => {
+    const t = (d, h) => new Date(2026, 11, d, h).toISOString();
+    const start = new Date(2026, 11, 7).getTime(), end = new Date(2026, 11, 13, 23, 59, 59).getTime();
+    const trips = [
+        { start: t(8, 8), device: { id: "v1" }, driver: { id: "A" }, distance: 10 },
+        { start: t(9, 8), device: { id: "v1" }, driver: { id: "B" }, distance: 40 },
+        { start: t(9, 9), device: { id: "v1" }, driver: { id: "A" }, distance: 5 },
+        { start: t(10, 8), device: { id: "v2" }, distance: 30 },                               // nobody identified
+        { start: t(10, 9), device: { id: "v2" }, driver: { id: "UnknownDriverId" }, distance: 30 },
+        { start: t(2, 8), device: { id: "v3" }, driver: { id: "C" }, distance: 99 }               // the week before
+    ];
+    const exceptions = [{ activeFrom: t(11, 8), device: { id: "v4" }, driver: { id: "D" }, rule: { id: "r" } }];   // identified on an event only
+    const m = driversByVehicle({ trips, exceptions, start, end });
+    assert.deepEqual(m.get("v1"), ["B", "A"]);            // furthest first
+    assert.equal(m.has("v2"), false);
+    assert.equal(m.has("v3"), false);
+    assert.deepEqual(m.get("v4"), ["D"]);
+    const nameOf = id => ({ A: "Driver One", B: "Driver Two", D: "Driver Four", E: "Driver Five" }[id]);
+    assert.equal(driverNamesText(m.get("v1"), nameOf), "Driver Two, Driver One");
+    assert.equal(driverNamesText(m.get("v2"), nameOf), "Unknown");
+    assert.equal(driverNamesText(["A", "B", "D", "E"], nameOf), "Driver One, Driver Two +2 more");
+    assert.equal(driverNamesText(["zz"], nameOf), "Unknown");                                   // a driver this user cannot see
+});
+
+test("administrators: an empty list means anyone who sees the whole company; otherwise only the people listed", () => {
+    const rules = [{ id: "a", name: "A", weight: 100, maxRate: 10 }];
+    const open = normalizeConfig({ version: 2, rules });
+    assert.deepEqual(open.admins, []);
+    assert.equal(canConfigure(open, "anyone@example.com", false), true);
+    assert.equal(canConfigure(open, "division.user@example.com", true), false);               // limited to a division → view-only, as before
+    const listed = normalizeConfig({ version: 2, rules, admins: [" Manager.One@Example.com ", "manager.two@example.com", "manager.one@example.com", "", null] });
+    assert.deepEqual(listed.admins, ["manager.one@example.com", "manager.two@example.com"]);  // trimmed, lower case, no repeats
+    assert.equal(canConfigure(listed, "MANAGER.ONE@example.com", false), true);
+    assert.equal(canConfigure(listed, "manager.two@example.com", true), true);                // listed, even if limited to a division
+    assert.equal(canConfigure(listed, "full.access@example.com", false), false);              // full access but not listed
+    assert.equal(canConfigure(listed, "", false), false);
+    assert.equal(canConfigure(null, "x@example.com", false), true);
 });
 
 console.log(`\n${passed} tests passed`);

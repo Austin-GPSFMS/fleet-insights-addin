@@ -13,7 +13,7 @@ const BAND_FILL = { High: "F4CCCC", Medium: "FCE5CD", Low: null, "Low exposure":
 
 /** Build the flat table shared by both exporters. */
 export function buildScorecardTable(opts) {
-    const { rows, config, kind, subjectLabel, groupLabel, secondLabel } = opts;
+    const { rows, config, kind, subjectLabel, groupLabel, secondLabel, secondFirst } = opts;
     const rules = config.rules;
     const sorted = [...rows].sort((a, b) => {
         if (a.current == null && b.current == null) return 0;
@@ -23,7 +23,7 @@ export function buildScorecardTable(opts) {
     });
     const extra = [];           // optional identity columns between the subject and the score
     if (groupLabel) extra.push({ label: groupLabel, get: r => r.group || "" });
-    if (secondLabel) extra.push({ label: secondLabel, get: r => r.second || "" });
+    if (secondLabel) extra[secondFirst ? "unshift" : "push"]({ label: secondLabel, get: r => r.second || "" });
     const header = [subjectLabel, ...extra.map(e => e.label), "Score", "Risk", `Distance (${config.unit === "km" ? "km" : "mi"})`, ...rules.map(r => r.name)];
     const textCols = 1 + extra.length;  // columns that are left-aligned text
     const body = sorted.map(r => {
@@ -125,8 +125,9 @@ function sheetName(base) {
 
 /**
  * opts: the main table (rows/kind/labels) plus optional `sections`:
- *   [{ title, vehicles: {rows, subjectLabel, groupLabel, secondLabel}, drivers: {...} }]
- * Each section becomes its own sheet with the vehicle scorecard followed by the driver scorecard.
+ *   [{ title, vehicles: {rows, subjectLabel, groupLabel, secondLabel, secondFirst} }]
+ * Each section becomes its own sheet: one row per vehicle, with a Driver column that names who
+ * drove it in the period, or "Unknown".
  */
 export async function exportScorecardExcel(opts) {
     const { database, config, sections = [] } = opts;
@@ -144,14 +145,11 @@ export async function exportScorecardExcel(opts) {
     for (const sec of sections) {
         const sws = wb.addWorksheet(sheetName(sec.title), { pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
         const vt = buildScorecardTable({ ...opts, ...sec.vehicles, kind: "vehicles" });
-        const dt = buildScorecardTable({ ...opts, ...sec.drivers, kind: "drivers" });
-        const nCols = Math.max(vt.header.length, dt.header.length);
-        writeTitle(sws, titleLines({ ...opts, scopeName: sec.title, kind: "vehicles & drivers" }), nCols);
-        let row = 4;
-        const a = writeTable(sws, vt, row, `Vehicles — ${sec.title} (${vt.body.length})`);
-        row = a.next;
-        writeTable(sws, dt, row, `Drivers — ${sec.title} (${dt.body.length})`);
-        sizeColumns(sws, vt); sizeColumns(sws, dt);
+        writeTitle(sws, titleLines({ ...opts, scopeName: sec.title, kind: "vehicle, with driver" }), vt.header.length);
+        const a = writeTable(sws, vt, 4, `${sec.title} (${vt.body.length} vehicles)`);
+        sws.autoFilter = { from: { row: a.headerRowIdx, column: 1 }, to: { row: a.lastRowIdx, column: vt.header.length } };
+        sws.views = [{ state: "frozen", ySplit: a.headerRowIdx }];
+        sizeColumns(sws, vt);
     }
 
     // Scoring model sheet — the transparency GoAnalytics doesn't offer.
@@ -209,8 +207,7 @@ export function exportScorecardPdf(opts) {
     const lines = titleLines({ ...opts, kind: table.kind });
     const sectionHtml = sections.map(sec => {
         const vt = buildScorecardTable({ ...opts, ...sec.vehicles, kind: "vehicles" });
-        const dt = buildScorecardTable({ ...opts, ...sec.drivers, kind: "drivers" });
-        return `<div class="section"><h1 class="loc">${esc(sec.title)}</h1>${tableHtml(vt, `Vehicles (${vt.body.length})`)}${tableHtml(dt, `Drivers (${dt.body.length})`)}</div>`;
+        return `<div class="section"><h1 class="loc">${esc(sec.title)}</h1>${tableHtml(vt, `${vt.body.length} vehicles · the Driver column shows who drove each one in the period`)}</div>`;
     }).join("\n");
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(lines[0])}</title>
 <style>

@@ -9,7 +9,7 @@ time — by group, drilled down to individual vehicles and drivers.
 session. No proxy, no server, no data leaves Geotab. Settings are stored in the database as
 `AddInData` so every user sees the same score definition.
 
-## What it does (v0.8)
+## What it does (v0.10)
 
 - **Score trend** — safety score **out of 100** per **calendar** period (weeks starting Monday or
   Sunday, calendar months, or days), last N periods, higher is better, band lines for Low / Medium
@@ -40,8 +40,11 @@ session. No proxy, no server, no data leaves Geotab. Settings are stored in the 
   thresholds. The formula is shown in plain text on the settings page.
 - **Export** — from the Groups tab the workbook/PDF is the full package: a **Summary** sheet with
   the group comparison, then **one sheet per group** (each location, plus Unassigned vehicles) with
-  that group's vehicle scorecard followed by its driver scorecard, then the Scoring model.
-  From the Vehicles or Drivers tab it is that single table. **Excel scorecard** (styled like the customer's GEOTAB-SCORECARD sheet: title,
+  a single list: **one row per vehicle**, scored as a vehicle, with a **Driver** column naming who
+  drove it in the exported period (the one who drove furthest first; more than two are shortened to
+  "+N more") or **Unknown** when nobody was identified. Then the Scoring model.
+  From the Vehicles or Drivers tab it is that single table; the Vehicles export carries the same
+  Driver column. **Excel scorecard** (styled like the customer's GEOTAB-SCORECARD sheet: title,
   worst-first rows banded red/orange by risk, one column per rule, frozen header, autofilter,
   plus a "Scoring model" sheet), **PDF scorecard** (branded landscape print view → Save as PDF),
   and CSV of the on-screen table.
@@ -121,10 +124,23 @@ session. No proxy, no server, no data leaves Geotab. Settings are stored in the 
   straight to its vehicles when it has none), or a comparison of their groups when they have several.
   The shared Report-by group is used whenever they can see it. These users get the dashboard, the
   drawer, Dismiss and the exports, but **not Settings**: scoring is shared by the whole database, so
-  only someone who can see the whole company changes it. Changing "Report by" works for them as a
-  personal view and is not saved. Combined groups are offered only when they can see every group in
+  only someone who can see the whole company changes it (unless an administrators list says
+  otherwise, below). Changing "Report by" works for them as a personal view and is not saved. Combined groups are offered only when they can see every group in
   them. Not handled yet: a weight set, combined group or excluded group defined on a group *above* the
   user's own is invisible to them, so their scores can differ from what a full-access user sees.
+- **Administrators** — Settings → Administrators lists the MyGeotab user names allowed to open
+  Settings. While the list is empty nothing changes: anyone who can see the whole company can.
+  Once it has entries, **only the people listed** get the Settings button — a full-access user who
+  is not listed is view-only, and a listed user who only sees one division does get Settings.
+  Whoever adds the first name is added too, and the person saving is always kept on the list, so the
+  list cannot lock out whoever is editing it. Names are compared without regard to capitals; a name
+  that matches no user in the database is flagged. A listed user limited to one division can change
+  rules, weights, coaching and the list itself; settings that point at groups they cannot see (the
+  Report-by group, another division's weights or combined groups) are kept as they are, and their
+  quick changes on the dashboard stay personal. This decides what the add-in shows — it is not a
+  MyGeotab security setting: the settings record can still be changed through the API by anyone
+  whose clearance allows editing add-in data. If every listed person loses access to the database,
+  the list has to be cleared in that record.
 - **No blank page** — if drawing the page ever fails, a short message with the error text is shown
   instead of an empty screen.
 - **Assets to score** (Settings) — device types present in the database with counts; untracked
