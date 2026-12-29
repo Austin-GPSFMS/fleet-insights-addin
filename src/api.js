@@ -330,8 +330,17 @@ export async function addCoachingRecord(api, database, record) {
     }
 }
 
-/** Lower-cased user names of every user this session can see (for checking the administrators list). */
-export async function loadUserNames(api) {
-    const users = await getWithSelector(api, "User", {}, ["id", "name"]);
-    return [...new Set((users || []).map(u => String((u && u.name) || "").trim().toLowerCase()).filter(Boolean))];
+/**
+ * Every user this session can see, for the administrators picker: [{ name, label }] sorted by
+ * name — `name` is the sign-in name in lower case, `label` the person's first and last name.
+ */
+export async function loadUsers(api) {
+    const users = await getWithSelector(api, "User", {}, ["id", "name", "firstName", "lastName"]);
+    const seen = new Map();
+    for (const u of users || []) {
+        const name = String((u && u.name) || "").trim().toLowerCase();
+        if (!name || seen.has(name)) continue;
+        seen.set(name, { name, label: [u.firstName, u.lastName].filter(Boolean).join(" ").trim() });
+    }
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

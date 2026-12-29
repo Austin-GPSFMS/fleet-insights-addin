@@ -227,5 +227,11 @@ g:hover > .fi-bar { fill: var(--fi-navy); }
 /* administrators */
 .fi-admins-list { max-width: 720px; margin-bottom: 8px; }
 .fi-admins-add { display: flex; gap: 8px; align-items: center; max-width: 720px; margin: 6px 0; }
-.fi-admins-add .fi-input { flex: 1; }
+.fi-admins-pick { position: relative; flex: 1; }
+.fi-admins-pick .fi-input { width: 100%; box-sizing: border-box; }
+.fi-admins-menu { position: absolute; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 280px; overflow-y: auto; background: #fff; border: 1px solid var(--fi-line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.12); z-index: 50; }
+.fi-admins-opt { display: block; width: 100%; text-align: left; background: none; border: none; padding: 7px 12px; font: inherit; font-size: 13px; color: var(--fi-ink); cursor: pointer; }
+.fi-admins-opt:hover, .fi-admins-opt--on { background: #eef6fb; }
+.fi-admins-note { padding: 8px 12px; font-size: 12px; color: var(--fi-ink-2); border-top: 1px solid var(--fi-line); }
+.fi-admins-note:first-child { border-top: none; }
 .fi-admins-warn { color: #8a5a00; font-size: 12px; }

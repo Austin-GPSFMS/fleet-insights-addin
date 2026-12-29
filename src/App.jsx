@@ -4,7 +4,7 @@ import { Banner } from "@geotab/zenith/dist/banner/banner";
 import { Waiting } from "@geotab/zenith/dist/waiting/waiting";
 import { EmptyState } from "@geotab/zenith/dist/emptyState/emptyState";
 import { buildPeriods, buildRangePeriods, aggregate, buildGroupTree, scorableDevices, profileKeyFor, ROOT_GROUP_ID, normalizeConfig, canConfigure } from "./model.js";
-import { loadReferenceData, loadExceptions, loadTrips, loadConfig, saveConfig, loadHidden, saveHidden, dismissException, friendlyError, loadCoachingLog, addCoachingRecord, loadUserNames } from "./api.js";
+import { loadReferenceData, loadExceptions, loadTrips, loadConfig, saveConfig, loadHidden, saveHidden, dismissException, friendlyError, loadCoachingLog, addCoachingRecord, loadUsers } from "./api.js";
 import { Dashboard, periodLabel } from "./components/Dashboard.jsx";
 import { Settings } from "./components/Settings.jsx";
 import { Coaching } from "./components/Coaching.jsx";
@@ -236,13 +236,13 @@ export default function App({ api, groupFilter, focusNonce }) {
             : `The database did not accept the record (${r.error}); it is kept in this browser only.`, r.persisted === "database" ? "info" : "warn");
     }, [api, session, notify]);
 
-    // User names in this database, fetched the first time Settings opens — only used to warn when a
-    // name typed into the administrators list matches nobody.
+    // The users of this database, fetched the first time Settings opens — the administrators picker
+    // searches them, and a name that matches nobody is flagged.
     const [knownUsers, setKnownUsers] = useState(null);
     useEffect(() => {
         if (view !== "settings" || knownUsers) return;
         let cancelled = false;
-        loadUserNames(api).then(list => { if (!cancelled) setKnownUsers(list); }).catch(() => { if (!cancelled) setKnownUsers([]); });
+        loadUsers(api).then(list => { if (!cancelled) setKnownUsers(list); }).catch(() => { if (!cancelled) setKnownUsers([]); });
         return () => { cancelled = true; };
     }, [view, api]); // eslint-disable-line react-hooks/exhaustive-deps
 

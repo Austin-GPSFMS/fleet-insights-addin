@@ -27,20 +27,45 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
     const me = String(currentUser || "").trim().toLowerCase();
     const admins = draft.admins || [];
     const [adminInput, setAdminInput] = useState("");
-    const addAdmin = () => {
-        const name = adminInput.trim().toLowerCase();
+    const [adminOpen, setAdminOpen] = useState(false);
+    const [adminHi, setAdminHi] = useState(-1);
+    // The list closes shortly after the box loses focus (so a click on a name still lands); coming
+    // back to the box cancels that.
+    const adminBlur = useRef(null);
+    const openAdminList = () => { clearTimeout(adminBlur.current); setAdminOpen(true); };
+    const closeAdminListSoon = () => { clearTimeout(adminBlur.current); adminBlur.current = setTimeout(() => setAdminOpen(false), 150); };
+    useEffect(() => () => clearTimeout(adminBlur.current), []);
+    const addAdminName = raw => {
+        const name = String(raw || "").trim().toLowerCase();
         if (!name) return;
         // Whoever sets the list up stays on it, so the list can never lock out the person editing it.
         const next = [...new Set([...(admins.length || !me ? admins : [me]), ...(me && !admins.includes(me) ? [me] : []), name])];
         setDraft({ ...draft, admins: next });
-        setAdminInput("");
+        setAdminInput(""); setAdminHi(-1);
+    };
+    const addAdmin = () => addAdminName(adminInput);
+    // The picker searches every user of the database by sign-in name or by the person's name; it
+    // draws at most ADMIN_SHOWN matches at a time and says how many more there are.
+    const ADMIN_SHOWN = 100;
+    const adminMatches = useMemo(() => {
+        const q = adminInput.trim().toLowerCase();
+        return (knownUsers || []).filter(u => !admins.includes(u.name) && (!q || u.name.includes(q) || u.label.toLowerCase().includes(q)));
+    }, [knownUsers, admins, adminInput]);
+    const adminShown = adminMatches.slice(0, ADMIN_SHOWN);
+    const onAdminKey = e => {
+        if (e.key === "ArrowDown") { e.preventDefault(); openAdminList(); setAdminHi(i => Math.min(adminShown.length - 1, i + 1)); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); setAdminHi(i => Math.max(-1, i - 1)); }
+        else if (e.key === "Escape") { setAdminOpen(false); setAdminHi(-1); }
+        else if (e.key === "Enter") { e.preventDefault(); if (adminHi >= 0 && adminShown[adminHi]) addAdminName(adminShown[adminHi].name); else addAdmin(); }
     };
     const removeAdmin = name => {
         const next = admins.filter(a => a !== name);
         // Only yourself left → the list is empty again (back to "anyone who can see the whole company").
         setDraft({ ...draft, admins: next.length === 1 && next[0] === me ? [] : next });
     };
-    const unknownAdmins = knownUsers && knownUsers.length ? admins.filter(a => !knownUsers.includes(a)) : [];
+    const knownNames = useMemo(() => new Set((knownUsers || []).map(u => u.name)), [knownUsers]);
+    const labelOfUser = useMemo(() => new Map((knownUsers || []).map(u => [u.name, u.label])), [knownUsers]);
+    const unknownAdmins = knownUsers && knownUsers.length ? admins.filter(a => !knownNames.has(a)) : [];
 
     /* ---- coaching: the two numbers (per rule if wanted) and the supervisor emails per division ---- */
     const coachRef = useRef(null);
@@ -443,7 +468,7 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
                         <tbody>
                             {admins.map(a => (
                                 <tr key={a}>
-                                    <td>{a}{a === me ? <span className="fi-tag">you</span> : null}{unknownAdmins.includes(a) ? <span className="fi-admins-warn"> — no MyGeotab user with this name was found</span> : null}</td>
+                                    <td>{a}{labelOfUser.get(a) ? <span className="fi-muted"> · {labelOfUser.get(a)}</span> : null}{a === me ? <span className="fi-tag">you</span> : null}{unknownAdmins.includes(a) ? <span className="fi-admins-warn"> — no MyGeotab user with this name was found</span> : null}</td>
                                     <td className="fi-right" style={{ width: 210 }}>{a === me && admins.length > 1
                                         ? <span className="fi-muted fi-small">kept while others are listed</span>
                                         : <button className="fi-linkbtn" onClick={() => removeAdmin(a)} aria-label={`Remove ${a}`}>Remove</button>}</td>
@@ -453,12 +478,28 @@ export function Settings({ config, rules, devices = [], groups = [], tree, onSav
                     </table>
                 )}
                 <div className="fi-admins-add">
-                    <input className="fi-input" type="text" placeholder="MyGeotab user name, e.g. name@example.com" value={adminInput} onChange={e => setAdminInput(e.target.value)}
-                           onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addAdmin(); } }} aria-label="Administrator user name" list="fi-known-users" />
-                    <datalist id="fi-known-users">{(knownUsers || []).filter(u => !admins.includes(u)).slice(0, 500).map(u => <option key={u} value={u} />)}</datalist>
+                    <div className="fi-admins-pick">
+                        <input className="fi-input" type="text" role="combobox" aria-expanded={adminOpen} aria-controls="fi-admins-menu" aria-autocomplete="list" autoComplete="off"
+                               placeholder="Search by name or MyGeotab user name" value={adminInput} aria-label="Administrator user name"
+                               onChange={e => { setAdminInput(e.target.value); openAdminList(); setAdminHi(-1); }}
+                               onFocus={openAdminList} onBlur={closeAdminListSoon} onKeyDown={onAdminKey} />
+                        {adminOpen && (
+                            <div className="fi-admins-menu" id="fi-admins-menu" role="listbox">
+                                {knownUsers == null && <div className="fi-admins-note">Loading users…</div>}
+                                {adminShown.map((u, idx) => (
+                                    <button key={u.name} type="button" role="option" aria-selected={idx === adminHi} className={"fi-admins-opt" + (idx === adminHi ? " fi-admins-opt--on" : "")}
+                                            onMouseDown={e => { e.preventDefault(); addAdminName(u.name); }}>
+                                        <span>{u.name}</span>{u.label ? <span className="fi-muted"> · {u.label}</span> : null}
+                                    </button>
+                                ))}
+                                {knownUsers != null && adminMatches.length > ADMIN_SHOWN && <div className="fi-admins-note">Showing {ADMIN_SHOWN} of {adminMatches.length.toLocaleString()} users — type part of the name to find the rest.</div>}
+                                {knownUsers != null && adminMatches.length === 0 && <div className="fi-admins-note">{adminInput.trim() ? "No user matches. Press Add administrator to list this name anyway." : "No other users found."}</div>}
+                            </div>
+                        )}
+                    </div>
                     <Button type="secondary" onClick={addAdmin} disabled={!adminInput.trim()}>Add administrator</Button>
                 </div>
-                <p className="fi-muted fi-small">Use the name the person signs in to MyGeotab with. This controls what the add-in shows; it is not a MyGeotab security setting.</p>
+                <p className="fi-muted fi-small">Pick the person from the list, or type the name they sign in to MyGeotab with. This controls what the add-in shows; it is not a MyGeotab security setting.</p>
             </section>
 
             <section className="fi-card fi-card--flat fi-coachset" ref={coachRef}>

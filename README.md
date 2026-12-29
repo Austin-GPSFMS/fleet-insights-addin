@@ -39,10 +39,15 @@ session. No proxy, no server, no data leaves Geotab. Settings are stored in the 
   1,000 mi/km"), period length and count, exposure unit, minimum distance to be scored, risk-band
   thresholds. The formula is shown in plain text on the settings page.
 - **Export** — from the Groups tab the workbook/PDF is the full package: a **Summary** sheet with
-  the group comparison, then **one sheet per group** (each location, plus Unassigned vehicles) with
-  a single list: **one row per vehicle**, scored as a vehicle, with a **Driver** column naming who
-  drove it in the exported period (the one who drove furthest first; more than two are shortened to
-  "+N more") or **Unknown** when nobody was identified. Then the Scoring model.
+  the group comparison, then **one Vehicles sheet** holding every compared group's vehicles in a
+  single list (worst score first, filterable): **one row per vehicle**, scored as a vehicle, with a
+  **Driver** column naming who drove it in the exported period (the one who drove furthest first;
+  more than two are shortened to "+N more") or **Unknown** when nobody was identified, the **Group**
+  column, and a **Sub-group** column naming the exact group of the comparison the vehicle is under
+  (e.g. Group "Southern California Division", Sub-group "Civil"). The Sub-group column is left out
+  when it would only repeat the Group column, which is the case at the top level. A vehicle in two
+  compared groups is listed once with both names; a combined group names a vehicle only when no
+  real group does. Then the Scoring model.
   From the Vehicles or Drivers tab it is that single table; the Vehicles export carries the same
   Driver column. **Excel scorecard** (styled like the customer's GEOTAB-SCORECARD sheet: title,
   worst-first rows banded red/orange by risk, one column per rule, frozen header, autofilter,
@@ -133,8 +138,10 @@ session. No proxy, no server, no data leaves Geotab. Settings are stored in the 
   Once it has entries, **only the people listed** get the Settings button — a full-access user who
   is not listed is view-only, and a listed user who only sees one division does get Settings.
   Whoever adds the first name is added too, and the person saving is always kept on the list, so the
-  list cannot lock out whoever is editing it. Names are compared without regard to capitals; a name
-  that matches no user in the database is flagged. A listed user limited to one division can change
+  list cannot lock out whoever is editing it. The box searches **every user of the database** by
+  sign-in name or by the person's name (it draws 100 matches at a time and says how many there
+  are), so a database with thousands of users works; a name can also be typed in full. Names are
+  compared without regard to capitals; a name that matches no user in the database is flagged. A listed user limited to one division can change
   rules, weights, coaching and the list itself; settings that point at groups they cannot see (the
   Report-by group, another division's weights or combined groups) are kept as they are, and their
   quick changes on the dashboard stay personal. This decides what the add-in shows — it is not a

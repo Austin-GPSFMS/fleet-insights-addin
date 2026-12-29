@@ -93,7 +93,7 @@ window.geotab = {};
     // Kept for the life of the browser tab, like a database would be across page reloads.
     const savedAddInData = (() => { try { return JSON.parse(sessionStorage.getItem("mockAddInData") || "null"); } catch (e) { return null; } })();
     // People who sign in to MyGeotab but do not drive (made-up names).
-    const officeUsers = ["tester@example.com", "manager.one@example.com", "manager.two@example.com"].map((name, i) => ({ id: "o" + (i + 1), name, firstName: "Office", lastName: "#" + (i + 1), isDriver: false, groups: [{ id: "GroupCompanyId" }] }));
+    const officeUsers = ["tester@example.com", "manager.one@example.com", "manager.two@example.com", ...Array.from({ length: 640 }, (_, i) => "user" + String(i + 1).padStart(3, "0") + "@example.com")].map((name, i) => ({ id: "o" + (i + 1), name, firstName: "Office", lastName: "#" + (i + 1), isDriver: false, groups: [{ id: "GroupCompanyId" }] }));
     let addInData = savedAddInData || (Array.isArray(window.__seedAddInData) ? window.__seedAddInData.map(r => ({ ...r })) : []);
     const persistAddInData = () => { try { sessionStorage.setItem("mockAddInData", JSON.stringify(addInData)); } catch (e) { /* ignore */ } };
     // ?noadd=1: the database refuses new add-in records (a user without that clearance).

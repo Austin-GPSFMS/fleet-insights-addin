@@ -212,20 +212,36 @@ export function Dashboard({ config, periods, refData, data, nodeId: nodeIdProp, 
     };
 
     const rangeText = `${new Date(focus.start).toLocaleDateString()} – ${new Date(focus.end).toLocaleDateString()}${focus.partial ? ` (${focusText})` : ""}`;
-    // When exporting the group comparison, add one sheet / page per group: one row per vehicle, with
-    // a Driver column (who drove it in the period, or "Unknown").
+    // When exporting the group comparison, add ONE sheet / page with every vehicle of the compared
+    // groups: one row per vehicle, a Driver column (who drove it in the period, or "Unknown") and a
+    // Sub-group column naming the exact row(s) of the comparison the vehicle is under.
     const exportSections = () => {
         if (tab !== "groups") return [];
-        return groupRows.map(g => {
+        const byId = new Map(), real = new Map(), combined = new Map();
+        for (const g of groupRows) {
             const sc = g.kind === "unassigned" ? null : resolveScope(g.id, tree, config, homeId);
             const devs = g.kind === "unassigned"
                 ? scopeDevices.filter(d => unassignedIds.has(d.id))
                 : devicesInScope(sc, g.kind === "custom" ? refData.devices : scopeDevices);
-            return {
-                title: g.name,
-                vehicles: { rows: buildVehicleRows(devs), subjectLabel: "Vehicle", groupLabel: "Group", secondLabel: "Driver", secondFirst: true }
-            };
-        });
+            // A combined group repeats vehicles of the real groups, so it names a vehicle only when
+            // no real group does.
+            const names = g.kind === "custom" ? combined : real;
+            for (const d of devs) {
+                byId.set(d.id, d);
+                if (!names.has(d.id)) names.set(d.id, []);
+                names.get(d.id).push(g.name);
+            }
+        }
+        const unassignedName = (groupRows.find(g => g.kind === "unassigned") || {}).name;
+        const rows = buildVehicleRows([...byId.values()]).map(r => ({ ...r, sub: (real.get(r.id) || combined.get(r.id) || []).join(", ") }));
+        // At the top level the Group column already is the exact group — then a second column would
+        // only repeat it.
+        const norm = t => String(t || "").split(", ").sort().join(", ");
+        const repeats = rows.every(r => r.sub === unassignedName || norm(r.sub) === norm(r.group));
+        return [{
+            title: "Vehicles", heading: `${scopeName} — every group`,
+            vehicles: { rows, subjectLabel: "Vehicle", groupLabel: "Group", subLabel: repeats ? null : "Sub-group", secondLabel: "Driver", secondFirst: true }
+        }];
     };
     const exportOpts = () => ({
         rows: activeRows, config, kind: tab, database: session ? session.database : "", periodIdx: focusIdx, sections: exportSections(),

@@ -45,6 +45,37 @@ async function newPage(query = "", seed = null, expectErrors = false) {
 }
 
 /* ===================== run 1: full flow, server supports dismiss ===================== */
+const ExcelJS = (await import("exceljs")).default;
+/** Export the Groups tab to Excel and read the workbook back: sheet names + the one vehicle list. */
+async function groupExport(pg, tag) {
+    await pg.click("text=Export ▾");
+    const [dl] = await Promise.all([pg.waitForEvent("download"), pg.click("text=Excel scorecard")]);
+    const path = join(here, "shots", `groups-${tag}-${dl.suggestedFilename()}`);
+    await dl.saveAs(path);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(path);
+    const sheets = wb.worksheets.map(w => w.name);
+    const ws = wb.getWorksheet("Vehicles");
+    if (!ws) throw new Error("the group export should have one Vehicles sheet, got " + sheets.join(", "));
+    let headerRow = 0, header = [];
+    const rows = [];
+    ws.eachRow((row, n) => {
+        const first = String(row.getCell(1).value == null ? "" : row.getCell(1).value);
+        if (first === "Vehicle") {
+            if (headerRow) throw new Error("more than one table on the Vehicles sheet");
+            headerRow = n;
+            for (let i = 1; i <= row.cellCount; i++) header.push(String(row.getCell(i).value || ""));
+        } else if (headerRow && first && first !== "No rows.") {
+            const cell = name => { const i = header.indexOf(name); return i < 0 ? null : String(row.getCell(i + 1).value == null ? "" : row.getCell(i + 1).value); };
+            rows.push({ vehicle: first, driver: cell("Driver"), group: cell("Group"), sub: cell("Sub-group") });
+        }
+    });
+    if (!headerRow) throw new Error("no vehicle table on the Vehicles sheet");
+    const dup = rows.map(r => r.vehicle).filter((v, i, a) => a.indexOf(v) !== i);
+    if (dup.length) throw new Error("a vehicle is listed more than once: " + [...new Set(dup)].join(", "));
+    return { sheets, header: header.slice(0, header.indexOf("Score")), rows };
+}
+
 let page = await newPage();
 
 // 1) First run: no config -> Settings view opens; suggestions must total 100%.
@@ -193,52 +224,30 @@ await page.waitForSelector(".fi-drawer", { state: "detached" });
 // 5) Drivers tab (root scope) + exports: Excel download, PDF popup, CSV download.
 await page.click(".fi-crumb--reset");
 await page.waitForSelector(".fi-crumb--current:has-text('Locations')");
-// Group export: Summary + one sheet per location (one row per vehicle, with its driver) + Scoring model
+// Group export: Summary + ONE sheet with every location's vehicles (one row each, with driver) + Scoring model
 await page.click(".fi-tab:has-text('Groups')");
-await page.click("text=Export ▾");
-const [gx] = await Promise.all([page.waitForEvent("download"), page.click("text=Excel scorecard")]);
-const gxPath = join(here, "shots", "groups-" + gx.suggestedFilename());
-await gx.saveAs(gxPath);
-log("group excel:", gx.suggestedFilename());
 {
-    const ExcelJS = (await import("exceljs")).default;
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.readFile(gxPath);
-    const locSheets = wb.worksheets.filter(w => !["Summary", "Scoring model"].includes(w.name));
-    if (locSheets.length < 3) throw new Error("expected a sheet per location, got " + wb.worksheets.map(w => w.name).join(", "));
-    let unknown = 0, named = 0, vehicles = 0, truck60 = null;
-    for (const ws of locSheets) {
-        let headerRow = 0;
-        ws.eachRow((row, n) => {
-            const first = String(row.getCell(1).value == null ? "" : row.getCell(1).value);
-            if (/^(Drivers|Vehicles) —/.test(first)) throw new Error(`${ws.name}: the separate "${first}" table should be gone`);
-            if (first === "Vehicle") {
-                if (headerRow) throw new Error(`${ws.name}: more than one table on the sheet`);
-                headerRow = n;
-                const h = [1, 2, 3, 4, 5].map(i => row.getCell(i).value);
-                if (h[1] !== "Driver" || h[2] !== "Group" || h[3] !== "Score" || h[4] !== "Risk") throw new Error(`${ws.name}: unexpected columns ${h.join(" | ")}`);
-            } else if (headerRow && n > headerRow && first && first !== "No rows.") {
-                vehicles++;
-                const drv = String(row.getCell(2).value || "");
-                if (!drv) throw new Error(`${ws.name}: ${first} has an empty Driver cell`);
-                if (drv === "Unknown") unknown++; else named++;
-                if (first === "Truck 060") truck60 = drv;
-            }
-        });
-        if (!headerRow) throw new Error(`${ws.name}: no vehicle table`);
-    }
-    log("group sheets:", locSheets.map(w => w.name).join(", "), "| vehicles:", vehicles, "| with a driver:", named, "| Unknown:", unknown);
-    if (truck60 !== "Unknown") throw new Error("Truck 060 never has an identified driver, so it should read Unknown: " + truck60);
-    if (named < 30) throw new Error("most vehicles should name their driver");
+    const gx = await groupExport(page, "top");
+    log("group excel sheets:", gx.sheets.join(", "), "| columns:", gx.header.join(" | "), "| vehicles:", gx.rows.length);
+    if (gx.sheets.join("|") !== "Summary|Vehicles|Scoring model") throw new Error("expected Summary, Vehicles, Scoring model: " + gx.sheets.join(", "));
+    // at the top level the Group column already is the exact group, so it is not repeated
+    if (gx.header.join("|") !== "Vehicle|Driver|Group") throw new Error("unexpected columns: " + gx.header.join(" | "));
+    if (gx.rows.length !== 60) throw new Error("every vehicle of every location should be on the one sheet: " + gx.rows.length);
+    const groupsSeen = [...new Set(gx.rows.map(r => r.group))];
+    if (groupsSeen.length < 3) throw new Error("the Group column should tell the locations apart: " + groupsSeen.join(", "));
+    const t60 = gx.rows.find(r => r.vehicle === "Truck 060");
+    if (!t60 || t60.driver !== "Unknown") throw new Error("Truck 060 never has an identified driver, so it should read Unknown: " + JSON.stringify(t60));
+    if (gx.rows.some(r => !r.driver)) throw new Error("no Driver cell may be empty");
+    if (gx.rows.filter(r => r.driver !== "Unknown").length < 30) throw new Error("most vehicles should name their driver");
 }
-// the PDF version: one page per location, one table on it
+// the PDF version: the summary, then one page section with the one list
 await page.click("text=Export ▾");
 const [gpop] = await Promise.all([page.waitForEvent("popup"), page.click("text=PDF scorecard")]);
 await gpop.waitForLoadState("domcontentloaded");
 const gsec = await gpop.$$eval(".section", s => s.map(x => ({ tables: x.querySelectorAll("table").length, head: [...x.querySelectorAll("thead th")].slice(0, 3).map(t => t.textContent), cells: [...x.querySelectorAll("tbody tr")].map(r => [...r.querySelectorAll("td")].slice(0, 2).map(t => t.textContent)) })));
-if (!gsec.length || gsec.some(s => s.tables !== 1 || s.head.join("|") !== "Vehicle|Driver|Group")) throw new Error("each location page should hold one Vehicle | Driver | Group table: " + JSON.stringify(gsec.map(s => [s.tables, s.head])));
-if (!gsec.some(s => s.cells.some(c => c[0] === "Truck 060" && c[1] === "Unknown"))) throw new Error("the PDF should show Unknown for Truck 060");
-log("group pdf:", gsec.length, "location pages, one table each");
+if (gsec.length !== 1 || gsec[0].tables !== 1 || gsec[0].head.join("|") !== "Vehicle|Driver|Group") throw new Error("the PDF should hold one Vehicle | Driver | Group list: " + JSON.stringify(gsec.map(s => [s.tables, s.head])));
+if (gsec[0].cells.length !== 60 || !gsec[0].cells.some(c => c[0] === "Truck 060" && c[1] === "Unknown")) throw new Error("the PDF list should hold all 60 vehicles, Truck 060 as Unknown");
+log("group pdf: one list,", gsec[0].cells.length, "vehicles");
 await gpop.close();
 await page.click(".fi-tab:has-text('Drivers')");
 const drvRows = await page.$$eval(".fi-perf tbody tr", r => r.length);
@@ -294,6 +303,12 @@ await page.waitForSelector(".fi-perf tbody tr:has-text('Unassigned vehicles')");
 if (!/Vehicles \(60\)/.test(await page.$eval(".fi-tab:has-text('Vehicles')", e => e.textContent))) throw new Error("include-outside should bring the fleet back");
 await page.click(".fi-outside button");                               // leave them out again
 await page.waitForFunction(() => /Vehicles \(24\)/.test(document.querySelector(".fi-dash .fi-tabs").textContent));
+{
+    // exported from here, the one sheet holds only North Division's vehicles
+    const gx = await groupExport(page, "north");
+    log("group excel (North Division):", gx.header.join(" | "), "| vehicles:", gx.rows.length, "| groups:", [...new Set(gx.rows.map(r => r.sub || r.group))].join(", "));
+    if (gx.rows.length !== 24) throw new Error("the North Division export should list its 24 vehicles: " + gx.rows.length);
+}
 await page.selectOption(reportBy, "gLoc");
 await page.waitForSelector(".fi-crumb--current:has-text('Locations')");
 if (!/Vehicles \(60\)/.test(await page.$eval(".fi-tab:has-text('Vehicles')", e => e.textContent))) throw new Error("Locations covers 75% of the fleet → the rest stay as Unassigned");
@@ -317,6 +332,13 @@ await page.waitForSelector(".fi-perf tbody tr:has-text('SoCal + Oregon')");
 const cgRowsText = await page.$$eval(".fi-perf tbody tr:has(.fi-tag)", r => r.map(x => x.querySelector("td").textContent));
 log("combined rows:", cgRowsText.join(" | "));
 if (cgRowsText.length !== 2 || !cgRowsText.every(t => /30 veh/.test(t))) throw new Error("expected two combined groups with 30 vehicles each");
+{
+    // combined groups repeat vehicles of the real groups — the one sheet still lists each vehicle once
+    const gx = await groupExport(page, "combined");
+    if (gx.rows.length !== 60) throw new Error("with combined groups on the page the export should still hold 60 vehicles once each: " + gx.rows.length);
+    if (gx.rows.some(r => /SoCal \+ Oregon|w\/o NorCal/.test((r.sub || "") + (r.group || "")))) throw new Error("a combined group should not replace a vehicle's real group");
+    log("group excel with combined groups on the page: 60 vehicles, once each");
+}
 const cgValue = await page.$$eval(".fi-locpick optgroup option", o => o.map(x => [x.value, x.textContent]));
 const socalOregon = cgValue.find(([, t]) => t === "SoCal + Oregon")[0];
 await page.selectOption(".fi-locpick", socalOregon);
@@ -590,6 +612,12 @@ const k3b = await page.$eval(".fi-kpi-title", e => e.textContent);
 const rows3b = await page.$$eval(".fi-perf tbody tr", r => r.map(x => x.children[0].textContent));
 if (!/^North Division score/.test(k3b) || rows3b.filter(t => /^North - /.test(t)).length !== 2 || rows3b.some(t => /SoCal/.test(t))) throw new Error("should compare the division's own sub-groups: " + k3b + " / " + rows3b.join(" | "));
 if (!/^Groups \(/.test(await page.$eval(".fi-dash .fi-tab--on", e => e.textContent))) throw new Error("a division with sub-groups should open on Groups");
+{
+    // for this user the Group column already names the division's sub-groups, so it is not repeated
+    const gx = await groupExport(page, "restricted");
+    const seen = [...new Set(gx.rows.map(r => r.group))].sort();
+    if (gx.header.join("|") !== "Vehicle|Driver|Group" || seen.join("|") !== "North - Crews|North - Yard" || gx.rows.length !== 24) throw new Error("restricted group export: " + gx.header.join(" | ") + " · " + seen.join(", ") + " · " + gx.rows.length);
+}
 const score3b = parseInt(await page.$eval(".fi-kpi-value", e => e.textContent), 10);
 if (!(score3b >= 0 && score3b <= 100)) throw new Error("the division should have a score");
 // changing Report by is a personal view choice for this user — nothing is saved
@@ -786,9 +814,31 @@ await page.waitForSelector(".fi-admins-warn");
 const adminRows = () => page.$$eval(".fi-admins-list tbody tr", r => r.map(x => x.querySelector("td").textContent));
 log("administrators:", (await adminRows()).join(" ; "));
 const rows6 = await adminRows();
-if (rows6.length !== 3 || !/^tester@example\.comyou/.test(rows6[0]) || !/^manager\.one@example\.com$/.test(rows6[1])) throw new Error("the person adding should be kept on the list, names lower-cased: " + rows6.join(" ; "));
+if (rows6.length !== 3 || !/^tester@example\.com · Office #1you/.test(rows6[0]) || !/^manager\.one@example\.com · Office #2$/.test(rows6[1])) throw new Error("the person adding should be kept on the list, names lower-cased: " + rows6.join(" ; "));
 if (!/no MyGeotab user/.test(rows6[2])) throw new Error("a name that matches no user should be flagged");
 await page.click(".fi-admins-list button[aria-label='Remove nobody.here@example.com']");
+// the picker reaches every user: this database has more than 500, and one near the end can be found and picked
+await page.click(adminBox);
+await page.waitForSelector(".fi-admins-menu .fi-admins-opt");
+const menuNote = await page.$eval(".fi-admins-menu .fi-admins-note", e => e.textContent);
+if (!/Showing 100 of 6\d\d users/.test(menuNote)) throw new Error("the picker should say how many users there are: " + menuNote);
+await page.fill(adminBox, "USER64");
+await page.waitForFunction(() => document.querySelectorAll(".fi-admins-menu .fi-admins-opt").length === 1, null, { timeout: 5000 }).catch(() => {});
+const opts6 = await page.$$eval(".fi-admins-menu .fi-admins-opt", o => o.map(x => x.textContent));
+if (opts6.length !== 1 || !/^user640@example\.com/.test(opts6[0])) throw new Error("search should find the user near the end of the list: " + opts6.join(" ; "));
+await page.fill(adminBox, "office #64");                                   // by the person's name, picked with the keyboard
+await page.waitForFunction(() => document.querySelectorAll(".fi-admins-menu .fi-admins-opt").length === 5);
+await page.press(adminBox, "ArrowDown");
+await page.press(adminBox, "Enter");
+const picked6 = await adminRows();
+const firstByName = picked6[2] || "";
+if (picked6.length !== 3 || !/^user\d\d\d@example\.com · Office #64/.test(firstByName) || /no MyGeotab user/.test(firstByName)) throw new Error("the picked user should be added: " + picked6.join(" ; "));
+await page.click(`.fi-admins-list button[aria-label='Remove ${firstByName.split(" ")[0]}']`);
+await page.fill(adminBox, "user640");
+await page.click(".fi-admins-menu .fi-admins-opt:has-text('user640@example.com')");
+if (!(await adminRows()).some(t => /^user640@example\.com/.test(t))) throw new Error("clicking a user in the list should add them");
+await page.click(".fi-admins-list button[aria-label='Remove user640@example.com']");
+log("administrator picker:", menuNote, "| search by user name and by name, click and keyboard");
 if (await page.$(".fi-admins-list button[aria-label='Remove tester@example.com']")) throw new Error("you cannot remove yourself while others are listed");
 await page.click("button:has-text(\"Save settings\")");
 await page.waitForSelector(".fi-dash", { timeout: 60000 });
@@ -807,6 +857,20 @@ if (!/^Groups/.test(await page.$eval(".fi-dash .fi-tab--on", e => e.textContent)
 await page.selectOption(".fi-reportby select", "");
 await page.waitForSelector(".fi-toast:has-text('for your view only')");
 if (await page.evaluate(() => window.__mock.settingsWrites) !== 0) throw new Error("an unlisted user must not write shared settings");
+{
+    // Reporting by all groups, opened on North Division: the Group column lists all of a vehicle's
+    // groups, so the exact group it is compared under gets its own Sub-group column.
+    await page.click(".fi-perf tbody tr:has-text('North Division') .fi-minibtn:has-text('Sub-groups')");
+    await page.waitForSelector(".fi-crumb--current:has-text('North Division')");
+    await page.waitForSelector(".fi-perf tbody tr:has-text('North - Crews')");
+    const gx = await groupExport(page, "subgroups");
+    log("group excel (sub-groups):", gx.header.join(" | "), "|", gx.rows.slice(0, 2).map(r => `${r.vehicle}: ${r.group} / ${r.sub}`).join(" ; "));
+    if (gx.header.join("|") !== "Vehicle|Driver|Group|Sub-group") throw new Error("expected a Sub-group column: " + gx.header.join(" | "));
+    const subs = [...new Set(gx.rows.map(r => r.sub))].sort();
+    if (subs.join("|") !== "North - Crews|North - Yard") throw new Error("Sub-group should name the exact group: " + subs.join(", "));
+    if (gx.rows.length !== 24) throw new Error("24 vehicles expected: " + gx.rows.length);
+    await page.click(".fi-crumb--reset");
+}
 await page.click(".fi-viewtabs .fi-tab:has-text('Coaching')");
 await page.waitForSelector(".fi-coach");
 if (await page.$(".fi-coach button:has-text('Change the numbers')")) throw new Error("an unlisted user must not get the coaching settings link");
